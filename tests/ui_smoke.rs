@@ -1361,14 +1361,16 @@ fn profile_opens_as_table_with_its_buttons_right_above() {
     let head = h.get_by_label("Last done").rect();
     let next = h.get_by_label_contains("Next up:").rect();
     let table = h.get_by_label("Table").rect();
-    for b in [
-        table,
-        h.get_by_label("Cards").rect(),
-        h.get_by_label_contains("  Edit").rect(),
-    ] {
+    // Table / Cards sit just above the table, on the left.
+    for b in [table, h.get_by_label("Cards").rect()] {
         assert!(b.top() > next.bottom() && b.bottom() < head.top());
         assert!(b.left() - table.left() < 250.0, "on the left");
     }
+    // Edit sits beside the person's name: below "All staff", above "Next up:".
+    let back = h.get_by_label_contains("All staff").rect();
+    let edit = h.get_by_label_contains("  Edit").rect();
+    assert!(edit.top() > back.bottom() && edit.bottom() < next.top());
+    assert!(edit.left() > back.left(), "to the right of the name");
     h.get_by_label("Cobas").click();
     h.run();
     h.get_by_label("Close panel");
