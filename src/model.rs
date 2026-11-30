@@ -282,6 +282,9 @@ pub struct Data {
     /// How to revert the latest changes, oldest first (see `undo`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub undo: Vec<crate::undo::UndoEntry>,
+    /// How to undo the latest reverts, oldest first (see `undo`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redo: Vec<crate::undo::UndoEntry>,
 }
 
 impl Data {
@@ -324,6 +327,7 @@ impl Data {
             audit: vec![],
             review_ignored: vec![],
             undo: vec![],
+            redo: vec![],
         }
     }
 

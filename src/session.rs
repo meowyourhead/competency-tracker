@@ -446,6 +446,17 @@ impl Session {
         Ok(what)
     }
 
+    /// Undoes the latest revert. Returns what it was. Editing only.
+    pub fn undo_revert(&mut self, now: Ts) -> Result<String, String> {
+        if !self.is_editing() {
+            return Err("Start editing to make changes".into());
+        }
+        let user = self.me.user.clone();
+        let what = crate::undo::undo_revert(&mut self.data, &user, now)?;
+        self.mark_dirty(now);
+        Ok(what)
+    }
+
     /// Reverts the latest `steps` changes, latest first, back to just before
     /// the oldest of them. Returns that oldest change. Editing only.
     pub fn revert_steps(&mut self, steps: usize, now: Ts) -> Result<String, String> {

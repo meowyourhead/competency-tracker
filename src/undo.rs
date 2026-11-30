@@ -3,6 +3,10 @@
 //! are kept in the data itself, so a change can be reverted later, by anyone,
 //! latest first. The audit log is never shortened: a reverted change stays in
 //! it, marked, and the revert is recorded as a change of its own.
+//!
+//! A revert can itself be undone, latest first, until the next change: it
+//! leaves a step in `Data::redo` that puts the data back as it was before
+//! the revert and the reverted changes back in `Data::undo`.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -16,6 +20,8 @@ use crate::model::{AuditEntry, Data, Ts};
 /// they may take in the data file. The latest one is always kept.
 const MAX_ENTRIES: usize = 100;
 const MAX_BYTES: usize = 2_000_000;
+/// How many reverts can be undone.
+const MAX_REDO: usize = 20;
 
 /// What to put back into one field of [`Data`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,6 +49,17 @@ pub struct UndoEntry {
     /// Rough size in the data file.
     size: usize,
     patch: BTreeMap<String, FieldPatch>,
+    /// For a revert: the changes it reverted, oldest first, to put back in
+    /// `Data::undo` when the revert is undone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    restore: Vec<UndoEntry>,
+}
+
+impl UndoEntry {
+    /// For a revert: the changes it reverted, latest first.
+    pub fn reverted(&self) -> impl Iterator<Item = &UndoEntry> {
+        self.restore.iter().rev()
+    }
 }
 
 /// The fields a change can touch (the audit log is handled separately).
@@ -153,7 +170,21 @@ fn apply_list<T: DeserializeOwned>(list: &mut Vec<T>, p: FieldPatch) -> Result<(
 }
 
 /// Adds the undo step that takes `data` back to `before`, if anything changed.
+/// A new change means reverts before it can no longer be undone.
 pub fn record(before: &Data, data: &mut Data, by: &str, at: Ts) {
+    let Some(entry) = step_back(before, data, by, at) else {
+        return;
+    };
+    data.redo.clear();
+    data.undo.push(entry);
+    let mut total: usize = data.undo.iter().map(|u| u.size).sum();
+    while data.undo.len() > 1 && (data.undo.len() > MAX_ENTRIES || total > MAX_BYTES) {
+        total -= data.undo.remove(0).size;
+    }
+}
+
+/// The step that takes `data` back to `before`; `None` if nothing changed.
+fn step_back(before: &Data, data: &Data, by: &str, at: Ts) -> Option<UndoEntry> {
     let mut patch = BTreeMap::new();
     macro_rules! diff {
         ($($f:ident),*) => {$(
@@ -176,7 +207,7 @@ pub fn record(before: &Data, data: &mut Data, by: &str, at: Ts) {
         );
     }
     if patch.is_empty() {
-        return;
+        return None;
     }
     // Entries already there can change too (a merge points them at the kept
     // person); new ones follow them.
@@ -192,7 +223,7 @@ pub fn record(before: &Data, data: &mut Data, by: &str, at: Ts) {
         details.push("A change".to_owned());
     }
     let size = serde_json::to_string(&patch).map_or(0, |s| s.len());
-    let entry = UndoEntry {
+    Some(UndoEntry {
         at,
         by: by.to_owned(),
         details,
@@ -201,23 +232,34 @@ pub fn record(before: &Data, data: &mut Data, by: &str, at: Ts) {
         after: fingerprint(data),
         size,
         patch,
-    };
-    data.undo.push(entry);
-    let mut total: usize = data.undo.iter().map(|u| u.size).sum();
-    while data.undo.len() > 1 && (data.undo.len() > MAX_ENTRIES || total > MAX_BYTES) {
-        total -= data.undo.remove(0).size;
-    }
+        restore: Vec::new(),
+    })
 }
 
 /// Reverts the latest change. Returns what it was. Nothing changes on `Err`.
 pub fn revert_latest(data: &mut Data, by: &str, now: Ts) -> Result<String, String> {
+    revert_steps(data, 1, by, now)
+}
+
+/// The revert that undoing would take back, if any.
+pub fn latest_revert(data: &Data) -> Option<&UndoEntry> {
+    data.redo.last()
+}
+
+/// Undoes the latest revert: the data goes back to how it was just before
+/// it, and the changes it reverted can be reverted again. All or nothing.
+/// Returns what the revert was.
+pub fn undo_revert(data: &mut Data, by: &str, now: Ts) -> Result<String, String> {
     let mut d = data.clone();
-    let what = revert_one(&mut d)?;
+    let Some(entry) = d.redo.pop() else {
+        return Err("There is no revert to undo".to_owned());
+    };
+    let what = apply_step(&mut d, entry)?;
     d.audit.push(AuditEntry {
         at: now,
         by: by.to_owned(),
-        action: "history.revert".into(),
-        detail: format!("Reverted: {what}"),
+        action: "history.undo_revert".into(),
+        detail: format!("Undid revert: {what}"),
         refs: BTreeMap::new(),
         reverted: false,
     });
@@ -260,8 +302,11 @@ pub fn revert_steps(data: &mut Data, steps: usize, by: &str, now: Ts) -> Result<
     }
     let mut d = data.clone();
     let mut oldest = String::new();
+    let mut reverted = Vec::with_capacity(steps);
     for _ in 0..steps {
-        oldest = revert_one(&mut d)?;
+        let entry = d.undo.pop().expect("checked above");
+        reverted.push(entry.clone());
+        oldest = apply_step(&mut d, entry)?;
     }
     let detail = if steps == 1 {
         format!("Reverted: {oldest}")
@@ -276,16 +321,24 @@ pub fn revert_steps(data: &mut Data, steps: usize, by: &str, now: Ts) -> Result<
         refs: BTreeMap::new(),
         reverted: false,
     });
+    // So the revert can be undone: back to `data`, with the changes again.
+    if let Some(mut back) = step_back(data, &d, by, now) {
+        reverted.reverse();
+        back.size += reverted.iter().map(|u| u.size).sum::<usize>();
+        back.restore = reverted;
+        d.redo.push(back);
+        if d.redo.len() > MAX_REDO {
+            d.redo.remove(0);
+        }
+    }
     *data = d;
     Ok(oldest)
 }
 
-/// Undoes the latest step in `d` (no audit line of its own). `d` may be
-/// left half-changed on `Err`: callers work on a copy.
-fn revert_one(d: &mut Data) -> Result<String, String> {
-    let Some(mut entry) = d.undo.pop() else {
-        return Err("There is nothing to revert".to_owned());
-    };
+/// Takes `d` back through one step (no audit line of its own), and puts
+/// back in `d.undo` any changes the step restores. `d` may be left
+/// half-changed on `Err`: callers work on a copy.
+fn apply_step(d: &mut Data, mut entry: UndoEntry) -> Result<String, String> {
     if fingerprint(d) != entry.after {
         return Err(
             "The data was changed outside this version of the app since then, so it can't be reverted safely"
@@ -321,7 +374,9 @@ fn revert_one(d: &mut Data) -> Result<String, String> {
     {
         e.reverted = true;
     }
-    Ok(summary(&entry))
+    let what = summary(&entry);
+    d.undo.append(&mut entry.restore);
+    Ok(what)
 }
 
 /// A change in one line: its first detail, and how many more.
@@ -367,6 +422,7 @@ mod tests {
         Data {
             audit: vec![],
             undo: vec![],
+            redo: vec![],
             ..d.clone()
         }
     }
@@ -469,6 +525,43 @@ mod tests {
         assert_eq!(steps_back_to(&d, d.audit.len() - 1), None);
         assert_eq!(steps_back_to(&d, base), Some(1));
         assert!(revert_steps(&mut d, 2, "bea", now()).is_err());
+    }
+
+    #[test]
+    fn a_revert_can_be_undone_latest_first_until_the_next_change() {
+        let mut d = Data::new_empty("agnes", now());
+        for name in ["Amy", "Bo", "Cy"] {
+            step(&mut d, |d, a| ops::add_staff(d, a, name, "MT", None)).unwrap();
+        }
+        let all = content(&d);
+        let (audit, undo) = (d.audit.clone(), d.undo.clone());
+        revert_steps(&mut d, 2, "bea", now()).unwrap();
+        let after_first = content(&d);
+        revert_latest(&mut d, "bea", now()).unwrap();
+        assert!(d.staff.is_empty());
+        assert_eq!(d.redo.len(), 2);
+        assert_eq!(latest_revert(&d).unwrap().reverted().count(), 1);
+        // It survives a save and a load.
+        d = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        // The latest revert (Amy) is undone first, then the one before it.
+        let what = undo_revert(&mut d, "cy", now()).unwrap();
+        assert_eq!(what, d.audit[audit.len() + 1].detail);
+        assert_eq!(content(&d), after_first);
+        undo_revert(&mut d, "cy", now()).unwrap();
+        assert_eq!(content(&d), all);
+        assert_eq!(d.undo, undo, "the changes can be reverted again");
+        assert!(d.audit[..audit.len()].iter().all(|e| !e.reverted));
+        assert!(d.audit[audit.len()..audit.len() + 2].iter().all(|e| e.reverted));
+        let last = d.audit.last().unwrap();
+        assert_eq!(last.action, "history.undo_revert");
+        assert!(last.detail.starts_with("Undid revert: Reverted 2 changes"));
+        assert!(undo_revert(&mut d, "cy", now()).is_err());
+        // Reverting again works, and a new change ends undoing reverts.
+        revert_latest(&mut d, "bea", now()).unwrap();
+        assert_eq!(d.staff.len(), 2);
+        assert_eq!(d.redo.len(), 1);
+        step(&mut d, |d, a| ops::add_staff(d, a, "Di", "MT", None)).unwrap();
+        assert!(d.redo.is_empty());
     }
 
     #[test]

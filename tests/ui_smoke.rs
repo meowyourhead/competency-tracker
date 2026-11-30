@@ -1904,6 +1904,43 @@ fn history_goes_back_to_a_chosen_point() {
 }
 
 #[test]
+fn history_undoes_a_revert_after_asking() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = review_list(&dir);
+    for label in ["Confirm all", "Confirm"] {
+        button(&h, label).click();
+        h.run();
+    }
+    button(&h, "History").click();
+    h.run();
+    assert!(h.query_by_label_contains("Undo revert").is_none(), "no revert yet");
+    h.get_by_label_contains("Revert latest change").click();
+    h.run();
+    button(&h, "Revert").click();
+    h.run();
+    assert_eq!(unconfirmed(&h).len(), 4);
+    // Undoing asks first, and Cancel leaves it reverted.
+    h.get_by_label_contains("  Undo revert").click();
+    h.run();
+    h.get_by_label_contains("Undo this revert?");
+    button(&h, "Cancel").click();
+    h.run();
+    assert_eq!(unconfirmed(&h).len(), 4);
+    h.get_by_label_contains("  Undo revert").click();
+    h.run();
+    button(&h, "Undo revert").click();
+    h.run();
+    assert_eq!(unconfirmed(&h).len(), 2, "the confirmation is back");
+    let d = h.state().session().data();
+    assert!(d.redo.is_empty());
+    assert_eq!(
+        d.audit.last().unwrap().detail,
+        "Undid revert: Reverted: Confirmed 2 imported records"
+    );
+    assert!(h.query_by_label_contains("Undo revert").is_none());
+}
+
+#[test]
 fn history_reverts_the_latest_change_first() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = review_list(&dir);

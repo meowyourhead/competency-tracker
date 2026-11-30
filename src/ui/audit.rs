@@ -55,6 +55,8 @@ pub(crate) struct AuditState {
     ranged: bool,
     /// Asking whether to revert: (revision when asked).
     confirm: Option<u64>,
+    /// Asking whether to undo the latest revert: (revision when asked).
+    confirm_undo: Option<u64>,
     /// The point chosen to go back to, while asking.
     point: Option<Point>,
     /// Matching entries, with their index in the audit log, for (revision, filter).
@@ -149,12 +151,27 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut AuditState) {
             Some(false) => state.point = None,
             None => {}
         }
-    } else if revert_bar(ui, cx, &mut state.confirm) {
-        let msg = match cx.session.revert_latest(cx.now) {
-            Ok(what) => format!("Reverted: {what}"),
-            Err(e) => format!("Couldn't revert: {e}"),
-        };
-        cx.toasts.push(Toast::new(msg));
+    } else {
+        if undo_revert_bar(ui, cx, &mut state.confirm_undo) {
+            let msg = match cx.session.undo_revert(cx.now) {
+                Ok(_) => "Revert undone".to_owned(),
+                Err(e) => format!("Couldn't undo the revert: {e}"),
+            };
+            cx.toasts.push(Toast::new(msg));
+        }
+        if state.confirm_undo.is_some() {
+            state.confirm = None;
+        }
+        if revert_bar(ui, cx, &mut state.confirm) {
+            let msg = match cx.session.revert_latest(cx.now) {
+                Ok(what) => format!("Reverted: {what}"),
+                Err(e) => format!("Couldn't revert: {e}"),
+            };
+            cx.toasts.push(Toast::new(msg));
+        }
+        if state.confirm.is_some() {
+            state.confirm_undo = None;
+        }
     }
     ui.add_space(8.0);
     let data = cx.session.data();
@@ -360,6 +377,89 @@ fn range_line(
 
 /// How many of a change's lines the question lists.
 const REVERT_LINES: usize = 8;
+
+/// The latest revert and the button that undoes it, which asks first; only
+/// while there is a revert to undo. Returns true when it is to be undone now.
+fn undo_revert_bar(ui: &mut egui::Ui, cx: &Ctx, confirm: &mut Option<u64>) -> bool {
+    let pal = cx.pal;
+    let editing = cx.session.is_editing();
+    let rev = cx.session.revision();
+    if *confirm != Some(rev) || !editing {
+        *confirm = None;
+    }
+    let Some(r) = undo::latest_revert(cx.session.data()) else {
+        return false;
+    };
+    let mut go = false;
+    Frame::new()
+        .fill(pal.card)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let button = Button::new(format!("{}  Undo revert", icon::ARROW_CLOCKWISE));
+                if ui
+                    .add_enabled(editing && confirm.is_none(), button)
+                    .on_hover_text("Bring back the changes this revert took away")
+                    .on_disabled_hover_text("Start editing to make changes")
+                    .clicked()
+                {
+                    *confirm = Some(rev);
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "{} \u{b7} {}",
+                        r.at.format("%-d %b %Y %H:%M"),
+                        r.by
+                    ))
+                    .size(12.0)
+                    .color(pal.muted),
+                );
+                ui.add(Label::new(RichText::new(undo::summary(r)).color(pal.text)).truncate());
+            });
+            if confirm.is_none() {
+                return;
+            }
+            let back: Vec<&undo::UndoEntry> = r.reverted().collect();
+            ui.add_space(6.0);
+            let what = match back.len() {
+                1 => "the change it reverted comes back".to_owned(),
+                n => format!("the {n} changes it reverted come back"),
+            };
+            ui.label(
+                RichText::new(format!("Undo this revert? Everything goes back to how it was just before it, and {what}:"))
+                    .family(medium())
+                    .color(pal.text),
+            );
+            for u in back.iter().take(REVERT_LINES) {
+                ui.label(
+                    RichText::new(format!("\u{2022} {}", undo::summary(u))).color(pal.muted),
+                );
+            }
+            if back.len() > REVERT_LINES {
+                ui.label(
+                    RichText::new(format!("and {} more", back.len() - REVERT_LINES))
+                        .color(pal.muted),
+                );
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .button(RichText::new("Undo revert").color(pal.accent).family(medium()))
+                    .clicked()
+                {
+                    go = true;
+                    *confirm = None;
+                }
+                if ui.button("Cancel").clicked() {
+                    *confirm = None;
+                }
+            });
+        });
+    ui.add_space(6.0);
+    go
+}
 
 /// The latest change that can be reverted and the button that does, which
 /// asks first. Returns true when it is to be reverted now.
