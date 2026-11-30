@@ -212,16 +212,87 @@ pub fn record(before: &Data, data: &mut Data, by: &str, at: Ts) {
 /// Reverts the latest change. Returns what it was. Nothing changes on `Err`.
 pub fn revert_latest(data: &mut Data, by: &str, now: Ts) -> Result<String, String> {
     let mut d = data.clone();
-    let Some(entry) = d.undo.pop() else {
+    let what = revert_one(&mut d)?;
+    d.audit.push(AuditEntry {
+        at: now,
+        by: by.to_owned(),
+        action: "history.revert".into(),
+        detail: format!("Reverted: {what}"),
+        refs: BTreeMap::new(),
+        reverted: false,
+    });
+    *data = d;
+    Ok(what)
+}
+
+/// How many changes reverting back to just before the change that made
+/// `audit[index]` takes, latest first; `None` when that change can no longer
+/// be reverted (too old, already reverted, or a revert itself).
+pub fn steps_back_to(data: &Data, index: usize) -> Option<usize> {
+    let k = data
+        .undo
+        .iter()
+        .rposition(|u| (u.from..u.to).contains(&index))?;
+    Some(data.undo.len() - k)
+}
+
+/// The audit entries made by the latest `steps` changes, as index ranges.
+pub fn audit_ranges(data: &Data, steps: usize) -> Vec<std::ops::Range<usize>> {
+    let n = data.undo.len();
+    data.undo[n - steps.min(n)..]
+        .iter()
+        .map(|u| u.from..u.to)
+        .collect()
+}
+
+/// The latest `steps` changes, latest first.
+pub fn latest(data: &Data, steps: usize) -> impl Iterator<Item = &UndoEntry> {
+    data.undo.iter().rev().take(steps)
+}
+
+/// Reverts the latest `steps` changes in turn, latest first, so the data is
+/// back to how it was just before the oldest of them. All or nothing: on
+/// `Err` nothing changes. Recorded as one change in the audit log. Returns
+/// the oldest change reverted.
+pub fn revert_steps(data: &mut Data, steps: usize, by: &str, now: Ts) -> Result<String, String> {
+    if steps == 0 || steps > data.undo.len() {
+        return Err("That point can no longer be reverted to".to_owned());
+    }
+    let mut d = data.clone();
+    let mut oldest = String::new();
+    for _ in 0..steps {
+        oldest = revert_one(&mut d)?;
+    }
+    let detail = if steps == 1 {
+        format!("Reverted: {oldest}")
+    } else {
+        format!("Reverted {steps} changes, back to before: {oldest}")
+    };
+    d.audit.push(AuditEntry {
+        at: now,
+        by: by.to_owned(),
+        action: "history.revert".into(),
+        detail,
+        refs: BTreeMap::new(),
+        reverted: false,
+    });
+    *data = d;
+    Ok(oldest)
+}
+
+/// Undoes the latest step in `d` (no audit line of its own). `d` may be
+/// left half-changed on `Err`: callers work on a copy.
+fn revert_one(d: &mut Data) -> Result<String, String> {
+    let Some(mut entry) = d.undo.pop() else {
         return Err("There is nothing to revert".to_owned());
     };
-    if fingerprint(&d) != entry.after {
+    if fingerprint(d) != entry.after {
         return Err(
             "The data was changed outside this version of the app since then, so it can't be reverted safely"
                 .to_owned(),
         );
     }
-    let mut patch = entry.patch;
+    let mut patch = std::mem::take(&mut entry.patch);
     macro_rules! apply {
         ($($f:ident),*) => {$(
             if let Some(p) = patch.remove(stringify!($f)) {
@@ -250,21 +321,16 @@ pub fn revert_latest(data: &mut Data, by: &str, now: Ts) -> Result<String, Strin
     {
         e.reverted = true;
     }
-    let what = match entry.details.as_slice() {
+    Ok(summary(&entry))
+}
+
+/// A change in one line: its first detail, and how many more.
+pub fn summary(entry: &UndoEntry) -> String {
+    match entry.details.as_slice() {
         [one] => one.clone(),
         [first, rest @ ..] => format!("{first} (and {} more)", rest.len()),
         [] => String::new(),
-    };
-    d.audit.push(AuditEntry {
-        at: now,
-        by: by.to_owned(),
-        action: "history.revert".into(),
-        detail: format!("Reverted: {what}"),
-        refs: BTreeMap::new(),
-        reverted: false,
-    });
-    *data = d;
-    Ok(what)
+    }
 }
 
 #[cfg(test)]
@@ -374,6 +440,46 @@ mod tests {
         // The merge had pointed Bo's entries at Amy; they name Bo again.
         assert!(d.audit.iter().any(|e| e.refs.get("staff_id") == Some(&bo)));
         assert!(revert_latest(&mut d, "bea", now()).is_err());
+    }
+
+    #[test]
+    fn reverting_to_a_point_undoes_everything_after_it_in_order() {
+        let mut d = Data::new_empty("agnes", now());
+        let base = d.audit.len();
+        let mut states = vec![content(&d)];
+        for name in ["Amy", "Bo", "Cy", "Di"] {
+            step(&mut d, |d, a| ops::add_staff(d, a, name, "MT", None)).unwrap();
+            states.push(content(&d));
+        }
+        // Bo's change is the second; going back to before it takes three steps.
+        let bo = base + 1;
+        assert_eq!(d.audit[bo].detail.contains("Bo"), true);
+        assert_eq!(steps_back_to(&d, bo), Some(3));
+        assert_eq!(audit_ranges(&d, 3).len(), 3);
+        let oldest = revert_steps(&mut d, 3, "bea", now()).unwrap();
+        assert!(oldest.contains("Bo"));
+        assert_eq!(content(&d), states[1], "only Amy is left");
+        assert!(d.audit[bo..bo + 3].iter().all(|e| e.reverted));
+        assert!(!d.audit[base].reverted, "Amy's change stays");
+        let last = d.audit.last().unwrap();
+        assert_eq!(last.action, "history.revert");
+        assert!(last.detail.starts_with("Reverted 3 changes"));
+        // Reverted entries and the revert itself can't be gone back to.
+        assert_eq!(steps_back_to(&d, bo), None);
+        assert_eq!(steps_back_to(&d, d.audit.len() - 1), None);
+        assert_eq!(steps_back_to(&d, base), Some(1));
+        assert!(revert_steps(&mut d, 2, "bea", now()).is_err());
+    }
+
+    #[test]
+    fn reverting_to_a_point_is_all_or_nothing() {
+        let mut d = Data::new_empty("agnes", now());
+        step(&mut d, |d, a| ops::add_staff(d, a, "Amy", "MT", None)).unwrap();
+        step(&mut d, |d, a| ops::add_staff(d, a, "Bo", "MT", None)).unwrap();
+        d.staff[1].name = "Edited in Notepad".into();
+        let same = d.clone();
+        assert!(revert_steps(&mut d, 2, "bea", now()).is_err());
+        assert_eq!(d, same);
     }
 
     #[test]

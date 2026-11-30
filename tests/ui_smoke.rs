@@ -1851,6 +1851,59 @@ fn review_marks_due_and_edits_together() {
 }
 
 #[test]
+fn history_goes_back_to_a_chosen_point() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = review_list(&dir);
+    for label in ["Confirm all", "Confirm"] {
+        button(&h, label).click();
+        h.run();
+    }
+    button(&h, "Removed staff (2)").click();
+    h.run();
+    for label in ["Delete all", "Delete"] {
+        button(&h, label).click();
+        h.run();
+    }
+    button(&h, "History").click();
+    h.run();
+    let steps = h.state().session().data().undo.len();
+    h.get_by_label_contains("To go further back");
+    // Pointing at the confirmation offers going back to before it.
+    h.get_by_label("Confirmed 2 imported records").hover();
+    h.run();
+    h.get_all_by_label_contains("Revert to before this")
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
+        .unwrap()
+        .click();
+    h.run();
+    h.get_by_label_contains("Go back to just before");
+    h.get_by_label_contains("Back to before this");
+    // Cancel leaves everything as it was.
+    button(&h, "Cancel").click();
+    h.run();
+    assert!(h.query_by_label_contains("Go back to just before").is_none());
+    assert_eq!(h.state().session().data().records.len(), 2);
+    h.get_by_label("Confirmed 2 imported records").hover();
+    h.run();
+    h.get_all_by_label_contains("Revert to before this")
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
+        .unwrap()
+        .click();
+    h.run();
+    button(&h, "Revert 2 changes").click();
+    h.run();
+    // Both reverted, the deletion first: back to four unconfirmed records.
+    assert_eq!(h.state().session().data().records.len(), 4);
+    assert_eq!(unconfirmed(&h).len(), 4);
+    let d = h.state().session().data();
+    assert_eq!(d.undo.len(), steps - 2);
+    assert_eq!(
+        d.audit.last().unwrap().detail,
+        "Reverted 2 changes, back to before: Confirmed 2 imported records"
+    );
+}
+
+#[test]
 fn history_reverts_the_latest_change_first() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = review_list(&dir);

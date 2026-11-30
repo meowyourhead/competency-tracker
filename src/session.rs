@@ -446,6 +446,18 @@ impl Session {
         Ok(what)
     }
 
+    /// Reverts the latest `steps` changes, latest first, back to just before
+    /// the oldest of them. Returns that oldest change. Editing only.
+    pub fn revert_steps(&mut self, steps: usize, now: Ts) -> Result<String, String> {
+        if !self.is_editing() {
+            return Err("Start editing to make changes".into());
+        }
+        let user = self.me.user.clone();
+        let what = crate::undo::revert_steps(&mut self.data, steps, &user, now)?;
+        self.mark_dirty(now);
+        Ok(what)
+    }
+
     /// Replaces all data (import) and saves immediately. Editing only.
     /// `Ok` once the data is replaced: a failed save shows in `save_error`
     /// and is retried by `tick` as usual. `Err` when nothing was replaced

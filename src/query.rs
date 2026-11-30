@@ -461,31 +461,41 @@ pub struct AuditFilter {
 }
 
 pub fn filter_audit<'a>(data: &'a Data, f: &AuditFilter) -> Vec<&'a AuditEntry> {
+    filter_audit_indexed(data, f)
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect()
+}
+
+/// [`filter_audit`], with each entry's index in `data.audit`.
+pub fn filter_audit_indexed<'a>(data: &'a Data, f: &AuditFilter) -> Vec<(usize, &'a AuditEntry)> {
     let text = f.text.trim().to_lowercase();
-    let mut out: Vec<&AuditEntry> = data
+    let mut out: Vec<(usize, &AuditEntry)> = data
         .audit
         .iter()
-        .filter(|e| f.user.as_ref().is_none_or(|u| *u == e.by))
-        .filter(|e| f.from.is_none_or(|d| e.at.date_naive() >= d))
-        .filter(|e| f.to.is_none_or(|d| e.at.date_naive() <= d))
-        .filter(|e| {
+        .enumerate()
+        .filter(|(_, e)| f.user.as_ref().is_none_or(|u| *u == e.by))
+        .filter(|(_, e)| f.from.is_none_or(|d| e.at.date_naive() >= d))
+        .filter(|(_, e)| f.to.is_none_or(|d| e.at.date_naive() <= d))
+        .filter(|(_, e)| {
             f.section
                 .as_ref()
                 .is_none_or(|s| e.refs.get("section_id") == Some(s))
         })
-        .filter(|e| {
+        .filter(|(_, e)| {
             f.staff
                 .as_ref()
                 .is_none_or(|s| e.refs.get("staff_id") == Some(s))
         })
-        .filter(|e| {
+        .filter(|(_, e)| {
             f.action_prefix
                 .as_ref()
                 .is_none_or(|p| e.action.starts_with(p.as_str()))
         })
-        .filter(|e| text.is_empty() || contains_ci(&e.detail, &text))
+        .filter(|(_, e)| text.is_empty() || contains_ci(&e.detail, &text))
         .collect();
-    out.sort_by_key(|a| std::cmp::Reverse(a.at));
+    // Newest first; entries made at the same moment, latest made first.
+    out.sort_by_key(|(i, a)| std::cmp::Reverse((a.at, *i)));
     out
 }
 

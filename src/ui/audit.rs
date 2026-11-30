@@ -2,14 +2,20 @@
 //! one-line rows ("timestamp · user", section, description). Filters: user,
 //! date range (the last six months by default), section, staff, action type,
 //! and a search over the descriptions.
+//!
+//! Going back to a point: pointing at a change that can still be reverted
+//! offers "Revert to before this". Choosing it washes that change and every
+//! later one, marks the point with a rule under it, and asks first; the
+//! changes are then reverted in turn, latest first.
 
 use chrono::{Months, NaiveDate};
-use egui::{Align, Button, Frame, Label, Layout, Margin, RichText, ScrollArea, Stroke, Vec2};
+use egui::{Align, Button, Frame, Label, Layout, Margin, Rect, RichText, ScrollArea, Stroke, Vec2};
 use egui_phosphor::regular as icon;
 
 use crate::dates::fmt_date;
 use crate::model::{AuditEntry, Data, Id};
-use crate::query::{distinct_audit_users, filter_audit, AuditFilter};
+use crate::query::{distinct_audit_users, filter_audit_indexed, AuditFilter};
+use crate::undo;
 use crate::session::Session;
 use crate::ui::app::{Ctx, Toast};
 use crate::ui::theme::{medium, Palette};
@@ -49,8 +55,20 @@ pub(crate) struct AuditState {
     ranged: bool,
     /// Asking whether to revert: (revision when asked).
     confirm: Option<u64>,
-    /// Matching entries for (revision, filter).
-    cache: Option<(u64, FilterKey, Vec<AuditEntry>)>,
+    /// The point chosen to go back to, while asking.
+    point: Option<Point>,
+    /// Matching entries, with their index in the audit log, for (revision, filter).
+    cache: Option<(u64, FilterKey, Vec<(usize, AuditEntry)>)>,
+}
+
+/// A point to go back to: just before the change that made `audit[index]`.
+#[derive(Clone, Copy, PartialEq)]
+struct Point {
+    /// Data revision when it was chosen; anything since and it's dropped.
+    rev: u64,
+    index: usize,
+    /// How many changes that reverts, latest first.
+    steps: usize,
 }
 
 type FilterKey = (
@@ -97,9 +115,9 @@ impl AuditState {
         if matches!(&self.cache, Some((r, fk, _)) if *r == rev && *fk == k) {
             return;
         }
-        let entries = filter_audit(session.data(), &self.filter)
+        let entries = filter_audit_indexed(session.data(), &self.filter)
             .into_iter()
-            .cloned()
+            .map(|(i, e)| (i, e.clone()))
             .collect();
         self.cache = Some((rev, k, entries));
     }
@@ -111,7 +129,27 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut AuditState) {
         state.filter = default_filter(cx.today);
         state.ranged = true;
     }
-    if revert_bar(ui, cx, &mut state.confirm) {
+    let editing = cx.session.is_editing();
+    let rev = cx.session.revision();
+    // Something changed since the point was chosen (or editing ended): drop it.
+    if state.point.is_some_and(|p| p.rev != rev) || !editing {
+        state.point = None;
+    }
+    if let Some(p) = state.point {
+        match point_bar(ui, cx, p) {
+            Some(true) => {
+                let msg = match cx.session.revert_steps(p.steps, cx.now) {
+                    Ok(_) if p.steps == 1 => "Reverted 1 change".to_owned(),
+                    Ok(_) => format!("Reverted {} changes", p.steps),
+                    Err(e) => format!("Couldn't revert: {e}"),
+                };
+                cx.toasts.push(Toast::new(msg));
+                state.point = None;
+            }
+            Some(false) => state.point = None,
+            None => {}
+        }
+    } else if revert_bar(ui, cx, &mut state.confirm) {
         let msg = match cx.session.revert_latest(cx.now) {
             Ok(what) => format!("Reverted: {what}"),
             Err(e) => format!("Couldn't revert: {e}"),
@@ -124,6 +162,19 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut AuditState) {
     ui.add_space(6.0);
     state.refresh(cx.session);
     let entries = &state.cache.as_ref().expect("refreshed above").2;
+    // The audit entries the chosen point would revert.
+    let washed = state
+        .point
+        .map(|p| undo::audit_ranges(data, p.steps))
+        .unwrap_or_default();
+    let rows = RowCx {
+        pal,
+        data,
+        editing,
+        washed: &washed,
+        point: state.point.map(|p| p.index),
+    };
+    let mut chosen = None;
     range_line(ui, pal, &mut state.filter, cx.today, entries.len(), data.audit.len());
     ui.add_space(6.0);
     if entries.is_empty() {
@@ -155,11 +206,111 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut AuditState) {
                 .max_height(height)
                 .auto_shrink([false, true])
                 .show_rows(ui, ROW_H, entries.len(), |ui, range| {
-                    for e in &entries[range] {
-                        row(ui, pal, data, e);
+                    for (i, e) in &entries[range] {
+                        if let Some(steps) = row(ui, &rows, *i, e) {
+                            chosen = Some(Point {
+                                rev,
+                                index: *i,
+                                steps,
+                            });
+                        }
                     }
                 });
         });
+    if chosen.is_some() {
+        state.point = chosen;
+        state.confirm = None;
+    }
+}
+
+/// Asks whether to go back to the chosen point, listing what that reverts,
+/// latest first. `Some(true)` to revert now, `Some(false)` to cancel.
+fn point_bar(ui: &mut egui::Ui, cx: &Ctx, p: Point) -> Option<bool> {
+    let pal = cx.pal;
+    let data = cx.session.data();
+    let changes: Vec<&undo::UndoEntry> = undo::latest(data, p.steps).collect();
+    let oldest = changes.last()?;
+    let mut answer = None;
+    Frame::new()
+        .fill(pal.card)
+        .stroke(Stroke::new(1.5, pal.red_fg))
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(format!(
+                    "Go back to just before {}?",
+                    oldest.at.format("%-d %b %Y %H:%M")
+                ))
+                .size(16.0)
+                .family(medium())
+                .color(pal.text),
+            );
+            let n = p.steps;
+            let what = if n == 1 {
+                "This reverts 1 change.".to_owned()
+            } else {
+                format!("This reverts the latest {n} changes, one at a time from the newest.")
+            };
+            ui.label(
+                RichText::new(format!(
+                    "{what} They stay in the list below, marked Reverted."
+                ))
+                .color(pal.muted),
+            );
+            ui.add_space(6.0);
+            for u in changes.iter().take(REVERT_LINES) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(
+                        RichText::new(format!(
+                            "{} \u{b7} {}",
+                            u.at.format("%-d %b %Y %H:%M"),
+                            u.by
+                        ))
+                        .size(12.0)
+                        .color(pal.muted),
+                    );
+                    ui.add(Label::new(RichText::new(undo::summary(u)).color(pal.text)).truncate());
+                });
+            }
+            if changes.len() > REVERT_LINES {
+                ui.label(
+                    RichText::new(format!("and {} earlier", changes.len() - REVERT_LINES))
+                        .color(pal.muted),
+                );
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let label = if n == 1 {
+                    "Revert 1 change".to_owned()
+                } else {
+                    format!("Revert {n} changes")
+                };
+                if ui
+                    .button(RichText::new(label).color(pal.red_fg).family(medium()))
+                    .clicked()
+                {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    answer
+}
+
+/// What every row needs to know.
+struct RowCx<'a> {
+    pal: &'a Palette,
+    data: &'a Data,
+    editing: bool,
+    /// Audit entries the chosen point would revert.
+    washed: &'a [std::ops::Range<usize>],
+    /// The audit entry the chosen point goes back to just before.
+    point: Option<usize>,
 }
 
 /// Which dates the list covers, said plainly, with a one-click way to the
@@ -270,6 +421,16 @@ fn revert_bar(ui: &mut egui::Ui, cx: &Ctx, confirm: &mut Option<u64>) -> bool {
                     .truncate(),
                 );
             });
+            if confirm.is_none() && cx.session.data().undo.len() > 1 {
+                ui.label(
+                    RichText::new(format!(
+                        "To go further back, point at a change below and choose \u{201c}Revert to before this\u{201d}. The last {} changes can be reverted.",
+                        cx.session.data().undo.len()
+                    ))
+                    .size(12.0)
+                    .color(pal.muted),
+                );
+            }
             if confirm.is_some() {
                 ui.add_space(6.0);
                 ui.label(
@@ -303,48 +464,102 @@ fn revert_bar(ui: &mut egui::Ui, cx: &Ctx, confirm: &mut Option<u64>) -> bool {
     go
 }
 
-fn row(ui: &mut egui::Ui, pal: &Palette, data: &Data, e: &AuditEntry) {
+/// One change on one line. Returns how many changes going back to just
+/// before it takes, when "Revert to before this" was clicked.
+fn row(ui: &mut egui::Ui, rc: &RowCx, index: usize, e: &AuditEntry) -> Option<usize> {
+    let (pal, data) = (rc.pal, rc.data);
     let width = ui.available_width();
+    let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(width, ROW_H));
+    let hovered = ui.rect_contains_pointer(rect);
+    let steps = undo::steps_back_to(data, index);
+    let washed = rc.washed.iter().any(|r| r.contains(&index));
+    let is_point = rc.point == Some(index);
+    if washed {
+        // To be reverted: a red wash with a rail down its left edge.
+        let p = ui.painter();
+        p.rect_filled(rect, 0.0, pal.red_bg);
+        p.rect_filled(
+            Rect::from_min_size(rect.min, Vec2::new(3.0, ROW_H)),
+            0.0,
+            pal.red_fg,
+        );
+    } else if hovered && steps.is_some() {
+        ui.painter().rect_filled(rect.expand2(Vec2::new(6.0, 0.0)), 4.0, pal.grey_bg);
+    }
+    if is_point {
+        // The point gone back to: everything above this rule is reverted.
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 1.0,
+            Stroke::new(2.0, pal.red_fg),
+        );
+    }
     // The section it concerns, when it names one that still exists.
     let section = e
         .refs
         .get("section_id")
         .and_then(|id| Some((data.section(id)?, section_color(data, id)?)));
+    let mut clicked = false;
     ui.allocate_ui_with_layout(
         Vec2::new(width, ROW_H),
-        Layout::left_to_right(Align::Center),
+        Layout::right_to_left(Align::Center),
         |ui| {
             ui.set_min_size(Vec2::new(width, ROW_H));
             ui.spacing_mut().item_spacing.x = 8.0;
-            let when = e.at.format("%-d %b %Y %H:%M");
-            ui.allocate_ui_with_layout(
-                Vec2::new(WHEN_W, ROW_H),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.set_min_width(WHEN_W);
-                    ui.add(
-                        Label::new(
-                            RichText::new(format!("{when} \u{b7} {}", e.by))
-                                .size(12.0)
-                                .color(pal.muted),
-                        )
-                        .truncate(),
-                    );
-                },
-            );
-            if let Some((sec, color)) = section {
-                section_chip(ui, pal, &sec.name, color);
+            if is_point {
+                ui.label(
+                    RichText::new(format!("{}  Back to before this", icon::ARROW_BEND_LEFT_UP))
+                        .size(12.0)
+                        .family(medium())
+                        .color(pal.red_fg),
+                );
+            } else if steps.is_some() && hovered {
+                let b = Button::new(
+                    RichText::new(format!(
+                        "{}  Revert to before this",
+                        icon::ARROW_COUNTER_CLOCKWISE
+                    ))
+                    .size(12.0),
+                )
+                .small();
+                clicked = ui
+                    .add_enabled(rc.editing, b)
+                    .on_hover_text("Revert this change and every later one, latest first")
+                    .on_disabled_hover_text("Start editing to make changes")
+                    .clicked();
             }
-            if e.reverted {
-                ui.label(RichText::new("Reverted").size(12.0).color(pal.yellow_fg));
-            }
-            let mut text = RichText::new(&e.detail).color(pal.text);
-            if e.reverted {
-                text = text.color(pal.muted).strikethrough();
-            }
-            ui.add(Label::new(text).truncate());
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let when = e.at.format("%-d %b %Y %H:%M");
+                ui.allocate_ui_with_layout(
+                    Vec2::new(WHEN_W, ROW_H),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_min_width(WHEN_W);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!("{when} \u{b7} {}", e.by))
+                                    .size(12.0)
+                                    .color(pal.muted),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
+                if let Some((sec, color)) = section {
+                    section_chip(ui, pal, &sec.name, color);
+                }
+                if e.reverted {
+                    ui.label(RichText::new("Reverted").size(12.0).color(pal.yellow_fg));
+                }
+                let mut text = RichText::new(&e.detail).color(pal.text);
+                if e.reverted || washed {
+                    text = text.color(pal.muted).strikethrough();
+                }
+                ui.add(Label::new(text).truncate());
+            });
         },
     );
+    if clicked { steps } else { None }
 }
 
 fn filters(ui: &mut egui::Ui, pal: &Palette, data: &Data, f: &mut AuditFilter, today: NaiveDate) {
