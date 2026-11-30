@@ -1495,6 +1495,41 @@ fn audit_filter_by_user() {
     h.get_by_label("Added Cara to personnel");
 }
 
+#[test]
+fn history_shows_the_last_six_months_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir, 1);
+    s.mutate(now_ts(), |d, _| {
+        let entry = |days: i64, detail: &str| competency_tracker::model::AuditEntry {
+            at: now_ts() - chrono::Duration::days(days),
+            by: "jtan".into(),
+            action: "staff.add".into(),
+            detail: detail.into(),
+            refs: Default::default(),
+            reverted: false,
+        };
+        d.audit.push(entry(400, "Added Old to personnel"));
+        d.audit.push(entry(10, "Added New to personnel"));
+    })
+    .unwrap();
+    let mut h = harness(TrackerApp::new_for_test(s));
+    h.run();
+    button(&h, "History").click();
+    h.run();
+    h.get_by_label_contains("Showing the last 6 months");
+    h.get_by_label("Added New to personnel");
+    assert!(h.query_by_label("Added Old to personnel").is_none());
+    // Opening the empty To date shows the picker without filling in a date.
+    h.get_by_label("To date").click();
+    h.run();
+    h.get_by_label("Done");
+    h.get_by_label("To date");
+    h.get_by_label("Show all dates").click();
+    h.run();
+    h.get_by_label("Added Old to personnel");
+    h.get_by_label_contains("Showing all dates");
+}
+
 const LONG_TEST: &str =
     "Cobas c311 Integrated Chemistry and Immunoassay Analyzer Module with Sample Handling Unit and ISE";
 

@@ -341,7 +341,57 @@ pub fn date_picker(ui: &mut Ui, date: &mut chrono::NaiveDate, salt: &str) {
         .show(|ui| date_picker_body(ui, date, popup_id));
 }
 
-fn date_picker_body(ui: &mut Ui, date: &mut chrono::NaiveDate, popup_id: egui::Id) {
+/// A date field that may be empty: the button shows `placeholder` until a
+/// date is chosen. Clicking it opens the picker without filling anything in;
+/// the field only takes a date once a day (or Today, or Done) is picked.
+/// While empty, the picker starts at `start`.
+pub fn date_picker_opt(
+    ui: &mut Ui,
+    value: &mut Option<chrono::NaiveDate>,
+    placeholder: &str,
+    start: chrono::NaiveDate,
+    salt: &str,
+) {
+    let text = match value {
+        Some(d) => format!("{}  {}", icon::CALENDAR_BLANK, fmt_date(*d)),
+        None => placeholder.to_owned(),
+    };
+    let resp = ui
+        .push_id(("date_picker", salt), |ui| ui.button(text))
+        .inner;
+    let popup_id = Popup::default_response_id(&resp);
+    let draft_id = popup_id.with("draft");
+    if resp.clicked() {
+        ui.data_mut(|d| {
+            d.remove_temp::<PickView>(popup_id);
+            d.remove_temp::<i32>(popup_id);
+            d.remove_temp::<chrono::NaiveDate>(draft_id);
+        });
+    }
+    let frame = egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(14));
+    Popup::from_toggle_button_response(&resp)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(frame)
+        .gap(6.0)
+        .show(|ui| match value {
+            Some(d) => {
+                date_picker_body(ui, d, popup_id);
+            }
+            None => {
+                let mut draft = ui.data(|d| d.get_temp(draft_id)).unwrap_or(start);
+                if date_picker_body(ui, &mut draft, popup_id) {
+                    *value = Some(draft);
+                    ui.data_mut(|d| d.remove_temp::<chrono::NaiveDate>(draft_id));
+                } else {
+                    ui.data_mut(|d| d.insert_temp(draft_id, draft));
+                }
+            }
+        });
+}
+
+/// Returns true when a date was picked outright: a day, Today, or Done.
+fn date_picker_body(ui: &mut Ui, date: &mut chrono::NaiveDate, popup_id: egui::Id) -> bool {
+    let mut committed = false;
     use chrono::Datelike;
     let width = 7.0 * DAY_CELL;
     ui.set_width(width);
@@ -443,6 +493,7 @@ fn date_picker_body(ui: &mut Ui, date: &mut chrono::NaiveDate, popup_id: egui::I
             }
             if let Some(d) = picked {
                 *date = d;
+                committed = true;
             }
         }
         PickView::Month => {
@@ -486,9 +537,11 @@ fn date_picker_body(ui: &mut Ui, date: &mut chrono::NaiveDate, popup_id: egui::I
         if ui.add(jump).on_hover_text(fmt_date(today)).clicked() {
             *date = today;
             view = PickView::Day;
+            committed = true;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Done").clicked() {
+                committed = true;
                 Popup::close_id(ui.ctx(), popup_id);
             }
         });
@@ -497,6 +550,7 @@ fn date_picker_body(ui: &mut Ui, date: &mut chrono::NaiveDate, popup_id: egui::I
         d.insert_temp(popup_id, view);
         d.insert_temp(popup_id, page);
     });
+    committed
 }
 
 /// One part of the picker's heading (the day, the month or the year). The
