@@ -1439,6 +1439,75 @@ fn go_settings_tab(h: &mut Harness<'static, TrackerApp>, tab: &str) {
 }
 
 #[test]
+fn refresh_annual_rule_reviews_imports_and_keeps_manual_dates() {
+    use competency_tracker::model::{DueOverride, OverrideSource};
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir, 1);
+    s.mutate(now_ts(), |d, a| {
+        let mut annual = d.rules[0].clone();
+        annual.id = "annual".into();
+        annual.name = "Annual only".into();
+        annual.stages.remove(1);
+        d.rules.push(annual);
+        d.sections[0].tests.push(TestSystem {
+            id: "t".into(),
+            name: "Cobas".into(),
+            order: 0,
+            retired: false,
+            rule_id: Some("annual".into()),
+        });
+        for (id, source, offset) in [
+            ("Agnes", OverrideSource::Excel, 3),
+            ("Bram", OverrideSource::Manual, 1),
+            ("Cara", OverrideSource::Excel, 0),
+        ] {
+            d.staff.push(staff(id, id, "MLT", "t"));
+            let record = initial(id, "t", 60);
+            let due_on = record.completed_on + chrono::Months::new(6) + chrono::Days::new(offset);
+            d.records.push(record);
+            d.due_overrides.push(DueOverride {
+                staff_id: id.into(),
+                test_id: "t".into(),
+                due_on,
+                source,
+                by: a.user.clone(),
+                at: a.now,
+            });
+        }
+    })
+    .unwrap();
+    let mut h = harness(TrackerApp::new_for_test(s));
+    h.set_size(egui::vec2(1280.0, 1400.0));
+    go_settings_tab(&mut h, "Schedule");
+    h.query_all_by_label("Refresh semi-annual dates")
+        .last()
+        .unwrap()
+        .click();
+    h.run();
+    h.get_by_label("0 of 2 selected");
+    button(&h, "Select all").click();
+    h.run();
+    h.get_by_label("2 of 2 selected");
+    assert_eq!(h.state().session().data().due_overrides.len(), 3);
+    button(&h, "Refresh selected").click();
+    h.run();
+    let d = h.state().session().data();
+    assert_eq!(d.due_overrides.len(), 1);
+    assert_eq!(d.due_overrides[0].staff_id, "Bram");
+    assert_eq!(d.records.len(), 3);
+    let index = competency_tracker::query::Index::build(d);
+    let due = competency_tracker::schedule::next_due(
+        d.rule_for_test("t"),
+        &index.pair("Agnes", "t"),
+        &d.settings,
+    );
+    assert_eq!(
+        due.due_on,
+        Some(d.records[0].completed_on + chrono::Months::new(12))
+    );
+}
+
+#[test]
 fn rename_section_reflects_in_nav() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = seeded(&dir, 365);
@@ -1881,7 +1950,9 @@ fn history_goes_back_to_a_chosen_point() {
     // Cancel leaves everything as it was.
     button(&h, "Cancel").click();
     h.run();
-    assert!(h.query_by_label_contains("Go back to just before").is_none());
+    assert!(h
+        .query_by_label_contains("Go back to just before")
+        .is_none());
     assert_eq!(h.state().session().data().records.len(), 2);
     h.get_by_label("Confirmed 2 imported records").hover();
     h.run();
@@ -1913,7 +1984,10 @@ fn history_undoes_a_revert_after_asking() {
     }
     button(&h, "History").click();
     h.run();
-    assert!(h.query_by_label_contains("Undo revert").is_none(), "no revert yet");
+    assert!(
+        h.query_by_label_contains("Undo revert").is_none(),
+        "no revert yet"
+    );
     h.get_by_label_contains("Revert latest change").click();
     h.run();
     button(&h, "Revert").click();

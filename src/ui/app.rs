@@ -288,6 +288,47 @@ impl History {
     }
 }
 
+const OPEN_TIME: Duration = Duration::from_millis(190);
+const CLOSE_TIME: Duration = Duration::from_millis(130);
+
+#[cfg(windows)]
+fn animations_enabled() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
+    };
+    let mut enabled = 0i32;
+    // SAFETY: this read-only query writes one BOOL to the supplied local.
+    let ok = unsafe {
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0)
+    };
+    ok != 0 && enabled != 0
+}
+
+#[cfg(not(windows))]
+fn animations_enabled() -> bool {
+    true
+}
+
+fn eased(elapsed: Duration, duration: Duration) -> f32 {
+    let t = (elapsed.as_secs_f32() / duration.as_secs_f32()).min(1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn fade(ctx: &egui::Context, bg: egui::Color32, opacity: f32) {
+    ctx.layer_painter(egui::LayerId::debug()).rect_filled(
+        ctx.viewport_rect(),
+        0.0,
+        bg.gamma_multiply(opacity),
+    );
+    ctx.request_repaint();
+}
+
+struct Closing {
+    started: Instant,
+    // Replay the final editable view without running widgets after releasing the lock.
+    frame: egui::layers::GraphicLayers,
+}
+
 pub struct TrackerApp {
     session: Session,
     prefs: Prefs,
@@ -309,6 +350,10 @@ pub struct TrackerApp {
     step: Option<Step>,
     /// The close was cleared (saved, or the user chose to quit anyway).
     allow_close: bool,
+    animate: bool,
+    opening: Option<Instant>,
+    capture_close: bool,
+    closing: Option<Closing>,
     /// When "Updated with the latest changes" was last shown.
     last_reload_toast: Option<Instant>,
     summary: SummaryState,
@@ -330,6 +375,7 @@ impl TrackerApp {
         prefs_path: Option<PathBuf>,
     ) -> Self {
         let mut app = Self::build(session, prefs, prefs_path);
+        app.animate = animations_enabled();
         app.style(&cc.egui_ctx);
         app.updater.check(Some(cc.egui_ctx.clone()));
         app
@@ -357,6 +403,10 @@ impl TrackerApp {
             history: History::default(),
             step: None,
             allow_close: false,
+            animate: false,
+            opening: None,
+            capture_close: false,
+            closing: None,
             last_reload_toast: None,
             summary: SummaryState::default(),
             sections: SectionsState::default(),
@@ -398,6 +448,34 @@ impl TrackerApp {
     /// Paints nothing: events only queue toasts and modals for the next pass.
     fn logic_pass(&mut self, ctx: &egui::Context) {
         let (now, inst) = (now_ts(), Instant::now());
+        let hidden = ctx
+            .input(|i| i.viewport().minimized == Some(true) || i.viewport().occluded == Some(true));
+        if let Some(exit) = &self.closing {
+            if hidden || inst.duration_since(exit.started) >= CLOSE_TIME {
+                if !ctx.input(|i| i.viewport().close_requested()) {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            } else {
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                }
+                ctx.request_repaint();
+            }
+            return;
+        }
+        if self.allow_close {
+            return;
+        }
+        // A logic-only pass had no UI to capture. Never wait for a hidden window.
+        if std::mem::take(&mut self.capture_close) {
+            if self.finish_exit(now, inst) {
+                self.quit(ctx);
+            } else {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                ctx.request_repaint();
+            }
+            return;
+        }
         for ev in self.session.tick(now, inst) {
             self.on_event(ev, inst);
         }
@@ -418,13 +496,22 @@ impl TrackerApp {
                 ));
             }
         }
-        self.handle_close(ctx, now, inst);
+        self.handle_close(ctx, now, inst, hidden);
         ctx.request_repaint_after(Duration::from_secs(1));
     }
 
     /// Draws one frame into the root `ui`.
     fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if let Some(exit) = &self.closing {
+            ctx.graphics_mut(|layers| layers.clone_from(&exit.frame));
+            fade(
+                &ctx,
+                theme::palette(self.prefs.theme).bg,
+                eased(exit.started.elapsed(), CLOSE_TIME),
+            );
+            return;
+        }
         if !self.styled {
             // New fonts only take effect from the next pass: draw nothing yet.
             self.style(&ctx);
@@ -587,6 +674,23 @@ impl TrackerApp {
         self.show_modal(&ctx, &pal, now, inst);
         overlays::show_toasts(&ctx, &pal, &self.toasts);
         resize_edges(&ctx);
+        if self.animate {
+            // Start after layout, so loading fonts and data doesn't consume the fade.
+            let start = *self.opening.get_or_insert_with(Instant::now);
+            if start.elapsed() < OPEN_TIME {
+                fade(&ctx, pal.bg, 1.0 - eased(start.elapsed(), OPEN_TIME));
+            }
+        }
+        if std::mem::take(&mut self.capture_close) && !self.allow_close {
+            if self.finish_exit(now, inst) {
+                self.allow_close = true;
+                self.closing = Some(Closing {
+                    started: Instant::now(),
+                    frame: ctx.graphics(Clone::clone),
+                });
+            }
+            ctx.request_repaint();
+        }
     }
 
     fn on_event(&mut self, ev: SessionEvent, inst: Instant) {
@@ -636,11 +740,15 @@ impl TrackerApp {
 
     /// eframe cannot cancel a close from `on_exit`, so save here: a failed
     /// save cancels the close and asks Retry / Quit anyway.
-    fn handle_close(&mut self, ctx: &egui::Context, now: Ts, inst: Instant) {
+    fn handle_close(&mut self, ctx: &egui::Context, now: Ts, inst: Instant, hidden: bool) {
         if self.allow_close || !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        if self.finish_exit(now, inst) {
+        if self.animate && !hidden && self.opening.is_some() && self.modal.is_none() {
+            self.capture_close = true;
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.request_repaint();
+        } else if self.finish_exit(now, inst) {
             self.allow_close = true;
         } else {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -1117,6 +1225,75 @@ mod tests {
         Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
             .build_ui_state(|ui, app: &mut TrackerApp| app.show_root(ui), app)
+    }
+
+    #[test]
+    fn animated_close_saves_once_then_exits_after_fade() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = DataDir {
+            root: dir.path().join("CompetencyData"),
+        };
+        let lock = data_dir.lock_path();
+        let mut session =
+            Session::open(data_dir, "tester", "pc", 1, now_ts(), Instant::now()).unwrap();
+        session
+            .mutate(now_ts(), |d, _| d.settings.due_soon_days = 45)
+            .unwrap();
+        let mut app = TrackerApp::new_for_test(session);
+        app.animate = true;
+        let mut h = harness(app);
+        h.run_steps(3);
+        assert!(h.state().opening.is_some());
+        assert!(lock.exists());
+        h.input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        h.step();
+        assert!(h.output().viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&ViewportCommand::CancelClose));
+        assert!(!lock.exists());
+        assert!(h.state().allow_close);
+        h.state_mut().closing.as_mut().unwrap().started = Instant::now() - CLOSE_TIME;
+        h.step();
+        assert!(h.output().viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&ViewportCommand::Close));
+    }
+
+    #[test]
+    fn animated_close_keeps_recovery_interactive_on_save_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = DataDir {
+            root: dir.path().join("CompetencyData"),
+        };
+        let mut session =
+            Session::open(data_dir, "tester", "pc", 1, now_ts(), Instant::now()).unwrap();
+        session
+            .mutate(now_ts(), |d, _| d.settings.due_soon_days = 45)
+            .unwrap();
+        let mut app = TrackerApp::new_for_test(session);
+        app.animate = true;
+        let mut h = harness(app);
+        h.run_steps(3);
+        let snapshots = dir.path().join("CompetencyData").join("snapshots");
+        std::fs::rename(&snapshots, dir.path().join("backup")).unwrap();
+        std::fs::write(&snapshots, b"unavailable").unwrap();
+        h.input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        h.run_steps(3);
+        assert!(h.state().closing.is_none());
+        assert!(!h.state().allow_close);
+        assert!(h.state().session.is_editing());
+        h.get_by_label("Retry");
+        h.get_by_label("Quit anyway");
     }
 
     #[test]

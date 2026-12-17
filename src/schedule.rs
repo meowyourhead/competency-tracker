@@ -101,6 +101,15 @@ fn add_interval(rule: &Rule, stage_idx: u32, from: NaiveDate) -> Option<NaiveDat
     from.checked_add_months(Months::new(months))
 }
 
+pub(crate) fn annual_without_semi(rule: &Rule, s: &PairState, next: u32) -> bool {
+    stage_at(rule, next).interval_months == Some(12)
+        && !rule
+            .stages
+            .iter()
+            .enumerate()
+            .any(|(i, stage)| stage.interval_months == Some(6) && !s.skipped.contains(&(i as u32)))
+}
+
 pub fn next_due(rule: &Rule, s: &PairState, settings: &Settings) -> DueInfo {
     let latest = s
         .records
@@ -123,7 +132,18 @@ pub fn next_due(rule: &Rule, s: &PairState, settings: &Settings) -> DueInfo {
     } else {
         DueSource::None
     };
-    if let Some(o) = s.override_ {
+    // Imported dates survive rule changes. Ignore an exact six-month
+    // projection when the schedule excludes that check and calls for a year.
+    // Keep the stored date intact in case the original rule is restored.
+    let excluded_semi = |o: &DueOverride| {
+        o.source == OverrideSource::Excel
+            && due_on.is_some()
+            && annual_without_semi(rule, s, next)
+            && latest.is_some_and(|r| {
+                r.completed_on.checked_add_months(Months::new(6)) == Some(o.due_on)
+            })
+    };
+    if let Some(o) = s.override_.filter(|o| !excluded_semi(o)) {
         due_on = Some(o.due_on);
         source = match o.source {
             OverrideSource::Excel => DueSource::Excel,
@@ -305,6 +325,40 @@ mod tests {
     }
 
     #[test]
+    fn annual_only_rule_ignores_imported_semi_annual_dates() {
+        let global = Rule::default_global();
+        let mut annual = global.clone();
+        annual.stages.remove(1);
+        let settings = Settings::default();
+        for stage in [0, 1] {
+            let v = recs(&[(stage, ymd(2025, 8, 31))]);
+            let mut imported = DueOverride {
+                staff_id: "st".into(),
+                test_id: "t".into(),
+                due_on: ymd(2026, 2, 28),
+                source: OverrideSource::Excel,
+                by: "import".into(),
+                at: v[0].at,
+            };
+            let due = |rule, date: &DueOverride| {
+                let mut state = pair(&v);
+                state.override_ = Some(date);
+                next_due(rule, &state, &settings)
+            };
+            let info = due(&annual, &imported);
+            assert_eq!(info.due_on, Some(ymd(2026, 8, 31)));
+            assert_eq!(info.source, DueSource::Rule);
+            assert_eq!(info.next_stage_label, stage_label(&annual, stage + 1));
+            assert_eq!(due(&global, &imported).source, DueSource::Excel);
+            imported.source = OverrideSource::Manual;
+            assert_eq!(due(&annual, &imported).due_on, Some(imported.due_on));
+            imported.source = OverrideSource::Excel;
+            imported.due_on = ymd(2026, 7, 1);
+            assert_eq!(due(&annual, &imported).due_on, Some(imported.due_on));
+        }
+    }
+
+    #[test]
     fn skipped_semi_counts_from_initial() {
         let r = Rule::default_global();
         let v = recs(&[(0, ymd(2024, 7, 2))]);
@@ -314,6 +368,16 @@ mod tests {
         assert_eq!(i.next_stage_index, 2);
         assert_eq!(i.next_stage_label, "1st Annual");
         assert_eq!(i.due_on, Some(ymd(2025, 7, 2)));
+        let imported = DueOverride {
+            staff_id: "st".into(),
+            test_id: "t".into(),
+            due_on: ymd(2025, 1, 2),
+            source: OverrideSource::Excel,
+            by: "import".into(),
+            at: v[0].at,
+        };
+        p.override_ = Some(&imported);
+        assert_eq!(next_due(&r, &p, &Settings::default()), i);
     }
 
     #[test]

@@ -2,14 +2,16 @@
 //! with its stages, a live preview line, and Save / Revert. Named rules can
 //! be renamed and deleted; "New rule" copies the global rule.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use egui::{Button, DragValue, RichText, TextEdit};
 use egui_phosphor::regular as icon;
 
 use super::{apply, card};
+use crate::dates::fmt_date;
 use crate::model::{Data, Id, Rule, Stage};
 use crate::ops::{self, OpError};
+use crate::query::{refresh_candidates, DueRefresh};
 use crate::schedule::stage_label;
 use crate::ui::app::{Ctx, Toast};
 use crate::ui::theme::Palette;
@@ -27,6 +29,7 @@ struct Draft {
     base: Rule,
     name: String,
     stages: Vec<Stage>,
+    refresh: Option<HashSet<DueRefresh>>,
 }
 
 impl Draft {
@@ -35,6 +38,7 @@ impl Draft {
             base: r.clone(),
             name: r.name.clone(),
             stages: r.stages.clone(),
+            refresh: None,
         }
     }
 
@@ -69,6 +73,7 @@ impl Draft {
 }
 
 enum Act {
+    Refresh(Vec<DueRefresh>),
     Save(Id),
     Revert(Id),
     AskDelete(Id),
@@ -139,6 +144,17 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut ScheduleTab) {
             {
                 act = Some(a);
             }
+            if draft.dirty() || confirming || !editing {
+                draft.refresh = None;
+            }
+            if !confirming && r.stages.iter().any(|s| s.interval_months == Some(12)) {
+                let enabled = editing && !draft.dirty();
+                ui.push_id(&r.id, |ui| {
+                    if let Some(a) = refresh_panel(ui, data, r, enabled, &mut draft.refresh) {
+                        act = Some(a);
+                    }
+                });
+            }
         });
     }
     ui.horizontal(|ui| {
@@ -160,6 +176,82 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut ScheduleTab) {
     if let Some(a) = act {
         run(cx, st, a);
     }
+}
+
+fn refresh_panel(
+    ui: &mut egui::Ui,
+    data: &Data,
+    rule: &Rule,
+    enabled: bool,
+    review: &mut Option<HashSet<DueRefresh>>,
+) -> Option<Act> {
+    ui.add_space(6.0);
+    let Some(selected) = review else {
+        if ui
+            .add_enabled(enabled, Button::new("Refresh semi-annual dates"))
+            .on_disabled_hover_text("Start editing and save any rule changes first.")
+            .clicked()
+        {
+            *review = Some(HashSet::new());
+        }
+        return None;
+    };
+    let rows = refresh_candidates(data, rule);
+    selected.retain(|row| rows.contains(row));
+    if rows.is_empty() {
+        ui.label("No earlier Excel dates to refresh for this rule.");
+    } else {
+        ui.label("Review earlier Excel dates for annual checks. Refresh removes the selected Excel dates so the saved rule applies. Manual dates stay unchanged.");
+        ui.horizontal(|ui| {
+            if ui.button("Select all").clicked() {
+                selected.extend(rows.iter().cloned());
+            }
+            if ui.button("Deselect all").clicked() {
+                selected.clear();
+            }
+            ui.label(format!("{} of {} selected", selected.len(), rows.len()));
+        });
+        egui::ScrollArea::vertical()
+            .max_height(240.0)
+            .show(ui, |ui| {
+                for row in rows {
+                    let staff = data.staff(&row.staff_id).expect("assigned staff");
+                    let (section, test) = data.test(&row.test_id).expect("assigned test");
+                    let mut checked = selected.contains(&row);
+                    let label = format!(
+                        "{} · {} / {}   ·   Excel {} → Rule {}",
+                        staff.name,
+                        section.name,
+                        test.name,
+                        fmt_date(row.imported),
+                        fmt_date(row.scheduled)
+                    );
+                    if ui.checkbox(&mut checked, label).changed() {
+                        if checked {
+                            selected.insert(row);
+                        } else {
+                            selected.remove(&row);
+                        }
+                    }
+                }
+            });
+    }
+    let mut close = false;
+    let mut action = None;
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(!selected.is_empty(), Button::new("Refresh selected"))
+            .clicked()
+        {
+            action = Some(Act::Refresh(selected.drain().collect()));
+            close = true;
+        }
+        close |= ui.button("Cancel").clicked();
+    });
+    if close {
+        *review = None;
+    }
+    action
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -334,6 +426,15 @@ fn new_rule_name(data: &Data) -> String {
 
 fn run(cx: &mut Ctx, st: &mut ScheduleTab, act: Act) {
     match act {
+        Act::Refresh(rows) => {
+            let done = format!("Due dates refreshed ({})", rows.len());
+            apply(cx, &done, "Couldn't refresh dates", |data, a| {
+                for row in rows {
+                    ops::set_due_override(data, a, &row.staff_id, &row.test_id, None)?;
+                }
+                Ok(())
+            });
+        }
         Act::Save(id) => {
             let Some(d) = st.drafts.get(&id) else { return };
             let (name, stages) = (d.name.clone(), d.normalized());

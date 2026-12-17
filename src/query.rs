@@ -9,6 +9,54 @@ use crate::schedule::{classify, next_due, DueInfo, DueStatus, PairState};
 
 type PairKey = (Id, Id);
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct DueRefresh {
+    pub staff_id: Id,
+    pub test_id: Id,
+    pub imported: NaiveDate,
+    pub scheduled: NaiveDate,
+}
+
+/// Compare the stored date (even if already suppressed) to the saved rule.
+/// Excel dates can be shifted, so let the user review all earlier dates.
+pub(crate) fn refresh_candidates(data: &Data, rule: &Rule) -> Vec<DueRefresh> {
+    let index = Index::build(data);
+    let mut rows = Vec::new();
+    for staff in &data.staff {
+        if staff.status == StaffStatus::Removed {
+            continue;
+        }
+        for (test_id, assignment) in &staff.assignments {
+            if assignment.state != AssignState::Assigned
+                || data.test(test_id).is_none()
+                || data.rule_for_test(test_id).id != rule.id
+            {
+                continue;
+            }
+            let mut pair = index.pair(&staff.id, test_id);
+            let Some(date) = pair.override_.take() else {
+                continue;
+            };
+            if date.source != OverrideSource::Excel || pair.records.is_empty() {
+                continue;
+            }
+            let info = next_due(rule, &pair, &data.settings);
+            if !crate::schedule::annual_without_semi(rule, &pair, info.next_stage_index) {
+                continue;
+            }
+            if let Some(scheduled) = info.due_on.filter(|d| *d > date.due_on) {
+                rows.push(DueRefresh {
+                    staff_id: staff.id.clone(),
+                    test_id: test_id.clone(),
+                    imported: date.due_on,
+                    scheduled,
+                });
+            }
+        }
+    }
+    rows
+}
+
 fn key(staff_id: &str, test_id: &str) -> PairKey {
     (staff_id.to_string(), test_id.to_string())
 }
