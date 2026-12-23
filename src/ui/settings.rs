@@ -1,14 +1,21 @@
-//! Settings: a segmented control over five tabs: sections and test systems,
-//! schedule rules, general settings, import / export, and the audit report.
+//! Settings: a segmented control over six tabs: sections and test systems,
+//! schedule rules, general settings, import / export, the audit report and admins.
 //! Each tab lives in its own file under `settings/`. Every change needs edit
 //! mode; exports and "Open folder" work while viewing.
 
+mod admins;
 mod general;
 mod import_export;
 mod report;
 mod review;
 mod schedule;
 mod sections_tests;
+pub(crate) use sections_tests::{show as edit_sections, SectionsTab as SectionEditor};
+pub(crate) fn section_editor(id: &str) -> SectionEditor {
+    let mut editor = SectionEditor::default();
+    editor.expanded.insert(id.into());
+    editor
+}
 
 use egui::{Button, Frame, Margin, RichText, Stroke};
 
@@ -27,15 +34,17 @@ pub(crate) enum SettingsTab {
     General,
     Import,
     Report,
+    Admins,
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 5] = [
+    const ALL: [SettingsTab; 6] = [
         SettingsTab::Sections,
         SettingsTab::Schedule,
         SettingsTab::General,
         SettingsTab::Import,
         SettingsTab::Report,
+        SettingsTab::Admins,
     ];
 
     fn label(self) -> &'static str {
@@ -45,6 +54,7 @@ impl SettingsTab {
             SettingsTab::General => "General",
             SettingsTab::Import => "Import & export",
             SettingsTab::Report => "Audit report",
+            SettingsTab::Admins => "Admins",
         }
     }
 }
@@ -57,11 +67,18 @@ pub(crate) struct SettingsState {
     sections: sections_tests::SectionsTab,
     schedule: schedule::ScheduleTab,
     general: general::GeneralTab,
+    admins: admins::AdminTab,
     import: import_export::ImportTab,
     report: report::ReportTab,
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SettingsState) {
+    if state.tab != SettingsTab::Admins || !cx.session.is_editing() {
+        state.admins = Default::default();
+    }
+    if !cx.session.is_admin() {
+        state.wizard = None;
+    }
     if let Some(wizard) = &mut state.wizard {
         if ui
             .add(Button::new(RichText::new("\u{2190} Settings").color(cx.pal.muted)).frame(false))
@@ -85,7 +102,11 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SettingsState) {
         );
     }
     ui.add_space(14.0);
+    if !cx.session.is_admin() && state.tab != SettingsTab::Admins {
+        ui.label("Shared settings require admin access. Unlock admin mode in Admins.");
+    }
     match state.tab {
+        SettingsTab::Admins => admins::show(ui, cx, &mut state.admins),
         SettingsTab::Sections => sections_tests::show(ui, cx, &mut state.sections),
         SettingsTab::Schedule => schedule::show(ui, cx, &mut state.schedule),
         SettingsTab::General => general::show(ui, cx, &mut state.general),
@@ -142,6 +163,9 @@ pub(super) fn apply<R>(
     fail: &str,
     f: impl FnOnce(&mut Data, &Actor) -> Result<R, OpError>,
 ) -> Option<R> {
+    if !cx.session.is_admin() {
+        return None;
+    }
     let msg = match cx.session.mutate(cx.now, f) {
         Some(Ok(r)) => {
             if !done.is_empty() {

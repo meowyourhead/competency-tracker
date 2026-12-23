@@ -25,7 +25,7 @@ pub(super) struct GeneralTab {
 
 pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut GeneralTab) {
     let pal = cx.pal;
-    let editing = cx.session.is_editing();
+    let editing = cx.session.is_editing() && cx.session.is_admin();
     let saved = cx.session.data().settings.clone();
     if st.draft.as_ref().is_none_or(|(base, _)| *base != saved) {
         st.draft = Some((saved.clone(), saved.clone()));
@@ -111,7 +111,10 @@ fn updates(ui: &mut egui::Ui, cx: &mut Ctx) {
         ui.add_space(6.0);
         ui.horizontal(|ui| match &state {
             UpdateState::Available(r) => {
-                if ui.button("Download and install").clicked() {
+                if ui
+                    .add_enabled(cx.session.is_admin(), Button::new("Download and install"))
+                    .clicked()
+                {
                     install = Some(r.clone());
                 }
                 if ui.button("Release page").clicked() {
@@ -278,7 +281,7 @@ fn optional_days(
 
 fn archive(ui: &mut egui::Ui, cx: &mut Ctx, saved: &Settings) {
     let pal = cx.pal;
-    let editing = cx.session.is_editing();
+    let editing = cx.session.is_editing() && cx.session.is_admin();
     let mut run = false;
     card(ui, pal, "Archive", |ui| {
         let text = match saved.archive_after_days {

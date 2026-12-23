@@ -56,6 +56,8 @@ pub enum SessionEvent {
 }
 
 pub struct Session {
+    admin: bool,
+    account: Option<String>,
     dir: DataDir,
     /// Our lock identity (user, machine, pid).
     me: LockInfo,
@@ -274,6 +276,8 @@ impl Session {
             placeholder: true,
             base_saved_at: None,
             mode: Mode::Viewing { holder: None },
+            admin: false,
+            account: crate::identity::windows_account(),
             revision: 0,
             dirty: false,
             dirty_since: None,
@@ -342,6 +346,49 @@ impl Session {
     /// Bumped on every mutation and reload; the UI caches by it.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn is_admin(&self) -> bool {
+        self.admin && self.is_editing()
+    }
+
+    pub fn account(&self) -> Option<&str> {
+        self.account.as_deref()
+    }
+
+    pub fn remembered_admin(&self) -> bool {
+        self.account().is_some_and(|account| {
+            self.data
+                .admin_accounts
+                .iter()
+                .any(|v| v.eq_ignore_ascii_case(account))
+        })
+    }
+
+    pub fn remember_current_admin(&mut self, now: Ts, remember: bool) -> bool {
+        if !self.is_admin() || self.remembered_admin() == remember {
+            return false;
+        }
+        let Some(account) = self.account.clone() else {
+            return false;
+        };
+        self.mutate(now, |d, a| {
+            crate::ops::remember_admin(d, a, account, remember)
+        })
+        .is_some()
+    }
+
+    pub fn unlock_admin(&mut self, password: &str) -> bool {
+        self.admin = self.is_editing() && crate::identity::admin_password_matches(password);
+        self.admin
+    }
+    pub fn lock_admin(&mut self) {
+        self.admin = false;
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn grant_test_admin(&mut self) {
+        self.admin = true;
     }
 
     pub fn user(&self) -> &str {
@@ -491,6 +538,8 @@ impl Session {
         let before = self.before();
         // Earlier changes can still be reverted, once this one is.
         let undo = std::mem::take(&mut self.data.undo);
+        let mut data = data;
+        data.admin_accounts.clone_from(&self.data.admin_accounts);
         self.data = data;
         self.data.undo = undo;
         self.record_undo(before, now);
@@ -536,6 +585,7 @@ impl Session {
         self.me.heartbeat_at = now;
         let result = lock::try_acquire(&self.dir.lock_path(), &self.me, now)?;
         if let Acquire::HeldBy(h) = &result {
+            self.lock_admin();
             self.mode = Mode::Viewing {
                 holder: Some(h.clone()),
             };
@@ -633,6 +683,7 @@ impl Session {
         }
         self.stop_heartbeat();
         let _ = lock::release(&self.dir.lock_path(), &self.me);
+        self.lock_admin();
         self.mode = Mode::Viewing { holder: None };
         Ok(())
     }
@@ -654,6 +705,7 @@ impl Session {
         if self.is_editing() {
             self.stop_heartbeat();
             let _ = lock::release(&self.dir.lock_path(), &self.me);
+            self.lock_admin();
             self.mode = Mode::Viewing { holder: None };
         }
         path
@@ -750,6 +802,7 @@ impl Session {
             return;
         };
         let free = holder.is_none();
+        self.lock_admin();
         self.mode = Mode::Viewing { holder };
         if free && !self.available_announced {
             self.pending.push(SessionEvent::EditingAvailable);
@@ -842,6 +895,7 @@ impl Session {
             return Ok(());
         }
         let _ = lock::release(&self.dir.lock_path(), &self.me);
+        self.lock_admin();
         self.mode = Mode::Viewing { holder: None };
         self.available_announced = false;
         loaded?;
@@ -855,6 +909,7 @@ impl Session {
             .heartbeat_every
             .and_then(|every| HeartbeatThread::spawn(self.dir.lock_path(), self.me.clone(), every));
         self.mode = Mode::Editing;
+        self.admin = self.remembered_admin();
         self.last_activity = inst;
         self.warning_started = None;
         self.last_heartbeat = inst;
@@ -912,6 +967,7 @@ impl Session {
     /// to Viewing; unsaved edits go to the conflicts folder. Returns the message.
     fn lose_lock(&mut self, now: Ts) -> String {
         self.stop_heartbeat();
+        self.lock_admin();
         self.mode = Mode::Viewing {
             holder: self.lock_holder(now).flatten(),
         };
@@ -988,6 +1044,7 @@ impl Session {
         }
         self.stop_heartbeat();
         let released = lock::release(&self.dir.lock_path(), &self.me);
+        self.lock_admin();
         self.mode = Mode::Viewing { holder: None };
         self.available_announced = true;
         self.pending.push(SessionEvent::LeftEditMode(reason));
@@ -1040,6 +1097,55 @@ mod tests {
 
     fn open(dir: &DataDir, user: &str, pid: u32, clock: &Clock) -> Session {
         Session::open(dir.clone(), user, "PC1", pid, t0(), clock.at(0)).unwrap()
+    }
+
+    #[test]
+    fn remembered_admin_survives_reopen_and_can_be_removed() {
+        let (_tmp, dir, clock) = setup();
+        let mut s = open(&dir, "tester", 1, &clock);
+        s.account = Some("LAB\\Tester".into());
+        assert!(!s.remember_current_admin(at(1), true));
+        s.admin = true;
+        assert!(s.remember_current_admin(at(2), true));
+        assert!(!s.remember_current_admin(at(3), true));
+        s.lock_admin();
+        assert!(!s.is_admin());
+        s.stop_editing(at(4)).unwrap();
+        drop(s);
+        let mut s = open(&dir, "tester", 2, &clock);
+        s.stop_editing(at(5)).unwrap();
+        s.account = Some("OTHER\\tester".into());
+        s.start_editing(at(6), clock.at(6)).unwrap();
+        assert!(!s.is_admin());
+        s.stop_editing(at(7)).unwrap();
+        s.account = Some("lab\\tester".into());
+        s.start_editing(at(8), clock.at(8)).unwrap();
+        assert!(s.is_admin());
+        assert!(s.remember_current_admin(at(9), false));
+        s.stop_editing(at(10)).unwrap();
+        s.start_editing(at(11), clock.at(11)).unwrap();
+        assert!(!s.is_admin());
+    }
+
+    #[test]
+    fn wrong_password_keeps_admin_locked() {
+        let (_tmp, dir, clock) = setup();
+        let mut session = open(&dir, "tester", 1, &clock);
+        assert!(!session.unlock_admin("invalid"));
+        assert!(!session.is_admin());
+    }
+
+    #[test]
+    #[ignore = "requires the deployment password"]
+    fn admin_unlock_ends_with_edit_session() {
+        let (_tmp, dir, clock) = setup();
+        let mut session = open(&dir, "tester", 1, &clock);
+        let password = std::env::var("TRACKER_TEST_PASSWORD").unwrap();
+        assert!(session.unlock_admin(&password));
+        assert!(session.is_admin());
+        session.stop_editing(at(1)).unwrap();
+        session.start_editing(at(2), clock.at(2)).unwrap();
+        assert!(!session.is_admin());
     }
 
     fn change(s: &mut Session, now: Ts) {

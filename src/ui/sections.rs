@@ -31,6 +31,7 @@ use crate::schedule::{
 };
 use crate::session::Session;
 use crate::ui::app::{Ctx, Toast};
+use crate::ui::summary::Health;
 use crate::ui::theme::{medium, Palette};
 use crate::ui::widgets::{
     chip_select, due_pill_text, empty_state, rgb, search_box, segmented, status_colors,
@@ -97,12 +98,14 @@ impl RowSort {
 
 #[derive(Default)]
 pub(crate) struct SectionsState {
+    editor: Option<crate::ui::settings::SectionEditor>,
     /// Every section at once, one grid per section.
     pub all: bool,
     /// Section shown; `None` (or a retired one) falls back to the first.
     pub section: Option<Id>,
     pub view: View,
     pub status: StatusFilter,
+    staff: Option<Id>,
     /// Show only this test system's column.
     pub test: Option<Id>,
     pub title: Option<String>,
@@ -193,6 +196,8 @@ enum GridAction {
 impl SectionsState {
     /// Shows everyone in the section again.
     pub(crate) fn clear_filters(&mut self) {
+        self.editor = None;
+        self.staff = None;
         self.status = StatusFilter::All;
         self.test = None;
         self.title = None;
@@ -373,17 +378,21 @@ fn build_grid(data: &Data, idx: &Index, section: &Section, today: NaiveDate) -> 
 
 fn matches_status(cell: &CellView, f: StatusFilter) -> bool {
     let CellView::Due {
-        status, delayed, ..
+        status,
+        delayed,
+        info,
+        ..
     } = cell
     else {
         return false;
     };
+    let health = Health::from_status(*status, info.last_completed_on.is_some());
     match f {
         StatusFilter::All => true,
         StatusFilter::Overdue => *status == DueStatus::Overdue,
         StatusFilter::DueSoon => *status == DueStatus::DueSoon,
-        StatusFilter::OnTrack => *status == DueStatus::OnTrack,
-        StatusFilter::NotStarted => *status == DueStatus::NotStarted,
+        StatusFilter::OnTrack => health == Health::UpToDate,
+        StatusFilter::NotStarted => health == Health::NotDone,
         StatusFilter::Delayed => {
             *delayed && matches!(status, DueStatus::Overdue | DueStatus::DueSoon)
         }
@@ -391,8 +400,10 @@ fn matches_status(cell: &CellView, f: StatusFilter) -> bool {
 }
 
 /// The columns and rows of `grid` left by the filters, and the sorted column.
+#[allow(clippy::too_many_arguments)]
 fn visible(
     grid: &Grid,
+    staff: Option<&Id>,
     test: Option<&Id>,
     title: Option<&String>,
     needle: &str,
@@ -406,6 +417,9 @@ fn visible(
     let mut rows: Vec<usize> = (0..grid.rows.len())
         .filter(|&r| {
             let row = &grid.rows[r];
+            if staff.is_some_and(|id| id != &row.id) {
+                return false;
+            }
             // Nobody is listed only for "—" cells (someone outside the
             // chosen test system, or another section's person).
             cols.iter()
@@ -517,6 +531,18 @@ fn apply_action(cx: &mut Ctx, sort_by_test: &mut Option<Id>, action: Option<Grid
 
 pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
     let pal = cx.pal;
+    if cx.session.is_admin() {
+        if let Some(editor) = &mut state.editor {
+            if ui.button("Back to section").clicked() {
+                state.editor = None;
+            } else {
+                crate::ui::settings::edit_sections(ui, cx, editor);
+            }
+            return;
+        }
+    } else {
+        state.editor = None;
+    }
     let session: &Session = cx.session;
     let data = session.data();
     let sections: Vec<&Section> = data
@@ -535,7 +561,55 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
     } else {
         Some(section.id.as_str())
     };
-    if let Some(picked) = section_pills(ui, pal, &sections, current) {
+    state.refresh(session, cx.today, &sections);
+    let picked = ui
+        .horizontal_wrapped(|ui| {
+            let picked = section_pills(ui, pal, data, &sections, current, "All");
+            let scope = picked.as_ref().map_or(current, |id| id.as_deref());
+            let cache = state.cache.as_ref().expect("refreshed above");
+            let grid = scope.map_or(&cache.3.grid, |id| &cache.2[id]);
+            let mut staff: Vec<_> = grid
+                .rows
+                .iter()
+                .filter(|r| r.cells.iter().any(|c| matches!(c, CellView::Due { .. })))
+                .map(|r| (r.id.clone(), r.name.clone()))
+                .collect();
+            staff.sort_by_key(|(_, name)| name.to_lowercase());
+            if state
+                .staff
+                .as_ref()
+                .is_some_and(|id| !staff.iter().any(|(key, _)| key == id))
+            {
+                state.staff = None;
+            }
+            ui.add_space(6.0);
+            chip_select(ui, "Staff member", &mut state.staff, &staff);
+            let statuses = [
+                (StatusFilter::Overdue, Health::Overdue.label().to_owned()),
+                (StatusFilter::DueSoon, Health::DueSoon.label().to_owned()),
+                (StatusFilter::NotStarted, Health::NotDone.label().to_owned()),
+                (StatusFilter::OnTrack, Health::UpToDate.label().to_owned()),
+                (StatusFilter::Delayed, "Delayed".to_owned()),
+            ];
+            let mut chosen = (state.status != StatusFilter::All).then_some(state.status);
+            if chip_select(ui, "Status", &mut chosen, &statuses) {
+                state.status = chosen.unwrap_or_default();
+            }
+            if (state.staff.is_some()
+                || state.status != StatusFilter::All
+                || state.test.is_some()
+                || state.title.is_some()
+                || !state.text.is_empty())
+                && ui
+                    .add(Button::new(RichText::new("Clear filters").color(pal.muted)).frame(false))
+                    .clicked()
+            {
+                state.clear_filters();
+            }
+            picked
+        })
+        .inner;
+    if let Some(picked) = picked {
         match picked {
             None => state.all = true,
             Some(id) => {
@@ -550,7 +624,14 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
         state.section = Some(section.id.clone());
     }
     ui.add_space(6.0);
-    state.refresh(session, cx.today, &sections);
+    if session.is_admin()
+        && ui
+            .add_enabled(session.is_editing(), Button::new("Edit sections and tests"))
+            .clicked()
+    {
+        state.editor = Some(crate::ui::settings::section_editor(&section.id));
+        return;
+    }
     if state.all {
         let action = show_all(ui, pal, data, session.is_editing(), &sections, state);
         apply_action(cx, &mut state.sort_by_test, action);
@@ -574,18 +655,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
     {
         *test = None;
     }
-    if filters(
-        ui,
-        pal,
-        data,
-        &grid.columns,
-        status,
-        test,
-        title,
-        text,
-        sort,
-        view,
-    ) {
+    if filters(ui, pal, data, &grid.columns, test, title, text, sort, view) {
         *sort_by_test = None;
     }
     ui.add_space(10.0);
@@ -609,6 +679,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
     let needle = text.trim().to_lowercase();
     let (cols, rows, sort_col) = visible(
         grid,
+        state.staff.as_ref(),
         test.as_ref(),
         title.as_ref(),
         &needle,
@@ -677,9 +748,7 @@ fn show_all(
     {
         *test = None;
     }
-    if filters(
-        ui, pal, data, &columns, status, test, title, text, sort, view,
-    ) {
+    if filters(ui, pal, data, &columns, test, title, text, sort, view) {
         *sort_by_test = None;
     }
     ui.add_space(10.0);
@@ -703,6 +772,7 @@ fn show_all(
     let needle = text.trim().to_lowercase();
     let (cols, rows, sort_col) = visible(
         grid,
+        state.staff.as_ref(),
         test.as_ref(),
         title.as_ref(),
         &needle,
@@ -728,25 +798,44 @@ fn show_all(
     )
 }
 
-/// A segmented row: "All sections", then each section. Returns the newly
-/// picked one: `Some(None)` for all, `Some(Some(id))` for a section.
-fn section_pills(
+pub(crate) fn section_pills(
     ui: &mut egui::Ui,
     pal: &Palette,
+    data: &Data,
     sections: &[&Section],
     current: Option<&str>,
+    all: &str,
 ) -> Option<Option<Id>> {
-    let mut labels = vec!["All sections"];
-    labels.extend(sections.iter().map(|s| s.name.as_str()));
-    let at = current
-        .and_then(|id| sections.iter().position(|s| s.id == id))
-        .map_or(0, |i| i + 1);
-    match segmented(ui, pal, at, &labels) {
-        Some(i) if i == at => None,
-        Some(0) => Some(None),
-        Some(i) => Some(Some(sections[i - 1].id.clone())),
-        None => None,
+    use crate::ui::widgets::section_color;
+    let mut pick = None;
+
+    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+    for section in std::iter::once(None).chain(sections.iter().copied().map(Some)) {
+        let id = section.map(|s| s.id.as_str());
+        let active = id == current;
+        let color = id
+            .and_then(|id| section_color(data, id))
+            .unwrap_or(pal.muted);
+        let name = section.map_or(all, |s| s.name.as_str());
+        let fill = color.gamma_multiply(if active { 0.29 } else { 0.11 });
+        let button = Button::new(RichText::new(name).color(pal.text).family(medium()))
+            .corner_radius(14)
+            .min_size(Vec2::new(44., 28.))
+            .fill(fill)
+            .stroke(Stroke::new(
+                if active { 2.0 } else { 1.0 },
+                if active {
+                    color
+                } else {
+                    color.gamma_multiply(0.48)
+                },
+            ));
+        if ui.add(button).clicked() && !active {
+            pick = Some(id.map(str::to_owned));
+        }
     }
+
+    pick
 }
 
 /// "Next due" / "Completed", whole on the next line when this one is full.
@@ -773,7 +862,7 @@ fn view_switch(ui: &mut egui::Ui, pal: &Palette, view: &mut View) {
     }
 }
 
-/// One row: the name search, the status, test system and title chips, the
+/// One row: the name search, test system and title chips, the
 /// sort, then which view. Returns true when a sort was picked.
 #[allow(clippy::too_many_arguments)]
 fn filters(
@@ -781,7 +870,6 @@ fn filters(
     pal: &Palette,
     data: &Data,
     columns: &[(Id, String)],
-    status: &mut StatusFilter,
     test: &mut Option<Id>,
     title: &mut Option<String>,
     text: &mut String,
@@ -789,13 +877,6 @@ fn filters(
     view: &mut View,
 ) -> bool {
     let mut sorted = false;
-    let statuses = [
-        (StatusFilter::Overdue, "Overdue".to_owned()),
-        (StatusFilter::DueSoon, "Due soon".to_owned()),
-        (StatusFilter::OnTrack, "On track".to_owned()),
-        (StatusFilter::NotStarted, "Not started".to_owned()),
-        (StatusFilter::Delayed, "Delayed".to_owned()),
-    ];
     let titles: Vec<(String, String)> = distinct_titles(data)
         .into_iter()
         .map(|t| (t.clone(), t))
@@ -804,28 +885,10 @@ fn filters(
         // As tall as the view switch, so everything on the row centres on it.
         ui.set_row_height(ui.spacing().interact_size.y + 8.0);
         search_box(ui, text, "Search by name", SEARCH_W);
-        let mut chosen = (*status != StatusFilter::All).then_some(*status);
-        if chip_select(ui, "Status", &mut chosen, &statuses) {
-            *status = chosen.unwrap_or_default();
-        }
         chip_select(ui, "Test system", test, columns);
         chip_select(ui, "Title", title, &titles);
         sorted = sort_select(ui, sort);
         view_switch(ui, pal, view);
-        let any = *status != StatusFilter::All
-            || test.is_some()
-            || title.is_some()
-            || !text.trim().is_empty();
-        if any
-            && ui
-                .add(Button::new(RichText::new("Clear filters").color(pal.muted)).frame(false))
-                .clicked()
-        {
-            *status = StatusFilter::All;
-            *test = None;
-            *title = None;
-            text.clear();
-        }
     });
     sorted
 }

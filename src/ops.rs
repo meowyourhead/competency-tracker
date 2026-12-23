@@ -304,6 +304,7 @@ pub fn mark_records_due(d: &mut Data, a: &Actor, ids: &[Id]) -> Res<usize> {
         let Some(due) = due else { continue };
         d.due_overrides.retain(|o| !is(&o.staff_id, &o.test_id));
         d.due_overrides.push(DueOverride {
+            target_stage: None,
             staff_id: staff.clone(),
             test_id: test.clone(),
             due_on: due,
@@ -446,6 +447,38 @@ pub fn set_skipped(
     Ok(())
 }
 
+pub(crate) fn refresh_due(
+    d: &mut Data,
+    a: &Actor,
+    staff: &str,
+    test: &str,
+    base: &str,
+    target: u32,
+) -> Res {
+    let r = d
+        .records
+        .iter()
+        .find(|r| r.id == base && r.staff_id == staff && r.test_id == test)
+        .ok_or(OpError::NotFound("completion"))?;
+    let rule = d.rule_for_test(test);
+    let date = crate::schedule::add_interval(rule, target, r.completed_on)
+        .ok_or(OpError::NotFound("stage interval"))?;
+    let note = format!(
+        " ({} based on {} completed {})",
+        stage_label(rule, target),
+        r.stage_label,
+        fmt_date(r.completed_on)
+    );
+    set_due_override(d, a, staff, test, Some(date))?;
+    d.due_overrides.last_mut().expect("just added").target_stage = Some(target);
+    d.audit
+        .last_mut()
+        .expect("just logged")
+        .detail
+        .push_str(&note);
+    Ok(())
+}
+
 pub fn set_due_override(
     d: &mut Data,
     a: &Actor,
@@ -460,6 +493,7 @@ pub fn set_due_override(
     let detail = match due_on {
         Some(due) => {
             d.due_overrides.push(DueOverride {
+                target_stage: None,
                 staff_id: staff_id.into(),
                 test_id: test_id.into(),
                 due_on: due,
@@ -811,6 +845,24 @@ pub fn assign_section(
 }
 
 // ------------------------------------------------------------------- sections
+
+pub(crate) fn remember_admin(d: &mut Data, a: &Actor, account: String, remember: bool) {
+    let (action, detail) = if remember {
+        d.admin_accounts.push(account.clone());
+        (
+            "admin.add",
+            format!("Enabled automatic admin access for {account}"),
+        )
+    } else {
+        d.admin_accounts
+            .retain(|v| !v.eq_ignore_ascii_case(&account));
+        (
+            "admin.remove",
+            format!("Disabled automatic admin access for {account}"),
+        )
+    };
+    log(d, a, action, detail, &[]);
+}
 
 pub fn add_section(d: &mut Data, a: &Actor, name: &str) -> Res<Id> {
     let name = non_empty(name)?;
@@ -1256,6 +1308,24 @@ mod tests {
         let st = add_staff(&mut d, &a, "Agnes", "MLT", None).unwrap();
         d.audit.clear();
         (d, sec, t1, t2, st)
+    }
+
+    #[test]
+    fn refresh_uses_selected_completion_and_stage() {
+        let (mut d, _, test, _, staff) = fixture();
+        let a = actor();
+        let first = add_completion(&mut d, &a, &staff, &test, 0, day(2025, 1, 31), "").unwrap();
+        add_completion(&mut d, &a, &staff, &test, 1, day(2025, 7, 31), "").unwrap();
+        refresh_due(&mut d, &a, &staff, &test, &first, 3).unwrap();
+        let index = crate::query::Index::build(&d);
+        let info = crate::schedule::next_due(
+            d.rule_for_test(&test),
+            &index.pair(&staff, &test),
+            &d.settings,
+        );
+        assert_eq!(info.next_stage_label, "2nd Annual");
+        assert_eq!(info.due_on, Some(day(2026, 1, 31)));
+        assert_eq!(d.records.len(), 2);
     }
 
     #[test]

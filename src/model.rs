@@ -206,6 +206,8 @@ pub enum OverrideSource {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DueOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_stage: Option<u32>,
     pub staff_id: Id,
     pub test_id: Id,
     pub due_on: NaiveDate,
@@ -256,6 +258,8 @@ pub struct Data {
     pub schema_version: u32,
     pub saved_at: Ts,
     pub saved_by: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub admin_accounts: Vec<String>,
     pub settings: Settings,
     #[serde(default)]
     pub rules: Vec<Rule>,
@@ -314,6 +318,7 @@ impl Data {
             schema_version: SCHEMA_VERSION,
             saved_at: now,
             saved_by: user.into(),
+            admin_accounts: vec![],
             settings: Settings::default(),
             default_rule_id: rule.id.clone(),
             rules: vec![rule],

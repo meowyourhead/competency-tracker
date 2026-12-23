@@ -778,6 +778,7 @@ mod tests {
 
     fn due_in(d: &mut Data, test: &str, days: u64) {
         d.due_overrides.push(DueOverride {
+            target_stage: None,
             staff_id: "p".into(),
             test_id: test.into(),
             due_on: today() + chrono::Days::new(days),

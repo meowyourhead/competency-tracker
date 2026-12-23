@@ -1239,6 +1239,7 @@ mod tests {
         d.settings.initial_due_days = None;
         // Only Dana has a due date.
         d.due_overrides.push(DueOverride {
+            target_stage: None,
             staff_id: "Dana".into(),
             test_id: "t-chem".into(),
             due_on: now_ts().date_naive(),

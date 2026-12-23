@@ -73,13 +73,13 @@ struct DragRow {
 const SECTIONS_GROUP: &str = "\u{0}sections";
 
 #[derive(Default)]
-pub(super) struct SectionsTab {
+pub(crate) struct SectionsTab {
     /// A custom colour being picked: (section id, colour so far).
     color_draft: Option<(Id, Color32)>,
     rename: Option<Rename>,
     /// Section or test awaiting a delete confirmation.
     confirm_delete: Option<Target>,
-    expanded: HashSet<Id>,
+    pub(super) expanded: HashSet<Id>,
     new_section: String,
     /// New-test name being typed, per section.
     new_test: HashMap<Id, String>,
@@ -145,9 +145,9 @@ impl SectionsTab {
     }
 }
 
-pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut SectionsTab) {
+pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut SectionsTab) {
     let pal = cx.pal;
-    let editing = cx.session.is_editing();
+    let editing = cx.session.is_editing() && cx.session.is_admin();
     if !editing {
         st.rename = None;
         st.confirm_delete = None;
@@ -250,7 +250,7 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut SectionsTab) {
             }
         });
     });
-    if let Some(a) = act {
+    if let Some(a) = act.filter(|_| editing) {
         run(cx, st, a);
     }
 }

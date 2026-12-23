@@ -69,6 +69,7 @@ pub(crate) struct DetailState {
     target: Option<(Id, Id)>,
     /// Date being picked for "Set due date".
     due_pick: Option<NaiveDate>,
+    refresh: Option<(Id, u32)>,
     confirm: Option<Confirm>,
     error: Option<String>,
 }
@@ -94,6 +95,8 @@ enum Op {
     DeleteDelay(Id),
     Skip(u32),
     Due(Option<NaiveDate>),
+    RefreshDefault,
+    Refresh(Id, u32),
     Assign(Option<AssignState>),
 }
 
@@ -181,6 +184,18 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut DetailState) {
         }
         ui.add_space(10.0);
         op = actions(ui, &view, state, assign, &info);
+        if editing
+            && assign == Some(AssignState::Assigned)
+            && op.is_none()
+            && state.due_pick.is_none()
+            && matches!(state.form, DetailForm::None)
+        {
+            if let Some(change) = refresh_date(ui, &view, state, &pair) {
+                op = Some(change);
+            }
+        } else {
+            state.refresh = None;
+        }
         // An entry being edited shows its own error, beside its form.
         if !editing_entry(state) {
             if let Some(e) = &state.error {
@@ -204,6 +219,22 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut DetailState) {
         let entries = history(data, &staff_id, &test_id);
         if let Some(o) = history_list(ui, &view, state, &entries, &pair) {
             op = Some(o);
+        }
+        if assign == Some(AssignState::Assigned) {
+            if let Some(date) = info.due_on {
+                card(ui, cx.pal, |ui| {
+                    ui.label(
+                        RichText::new("Pending - not completed")
+                            .strong()
+                            .color(cx.pal.yellow_fg),
+                    );
+                    ui.label(format!(
+                        "Next due {} - {}",
+                        fmt_date(date),
+                        info.next_stage_label
+                    ));
+                });
+            }
         }
     });
     if close {
@@ -254,6 +285,138 @@ fn header(
         }
     });
     close
+}
+
+fn refresh_date(
+    ui: &mut egui::Ui,
+    v: &View,
+    state: &mut DetailState,
+    pair: &PairState,
+) -> Option<Op> {
+    let mut records = pair.records.clone();
+    records.sort_by_key(|r| std::cmp::Reverse((r.completed_on, r.stage_index)));
+    let natural = PairState {
+        records: records.clone(),
+        skipped: pair.skipped.clone(),
+        override_: None,
+        assigned_on: pair.assigned_on,
+    };
+    let default = next_due(v.rule, &natural, &v.data.settings);
+    let last = v.rule.stages.len().saturating_sub(1) as u32;
+    let max = if v.rule.stages.last().is_some_and(|s| s.repeats) {
+        last.max(default.next_stage_index)
+            .max(v.info.next_stage_index)
+            + 1
+    } else {
+        last
+    };
+    let stages: Vec<_> = (1..=max)
+        .filter(|&i| {
+            crate::schedule::stage_at(v.rule, i)
+                .interval_months
+                .is_some()
+                && !records
+                    .iter()
+                    .any(|r| r.stage_label == stage_label(v.rule, i))
+        })
+        .collect();
+    if state.refresh.is_none() {
+        if ui
+            .add_enabled(
+                !records.is_empty() && !stages.is_empty(),
+                Button::new("Refresh due date"),
+            )
+            .on_disabled_hover_text("A completion and a pending stage are required.")
+            .clicked()
+        {
+            state.confirm = None;
+            let target = if stages.contains(&v.info.next_stage_index) {
+                v.info.next_stage_index
+            } else {
+                stages[0]
+            };
+            state.refresh = Some((records[0].id.clone(), target));
+        }
+        return None;
+    }
+    let (id, target) = state.refresh.as_mut()?;
+    if !records.iter().any(|r| r.id == *id) || !stages.contains(target) {
+        state.refresh = None;
+        return None;
+    }
+    let mut action = None;
+    let mut close = false;
+    card(ui, v.pal, |ui| {
+        ui.label(RichText::new("Refresh due date").strong());
+        ui.label("Based on completion");
+        let label =
+            |r: &crate::model::Record| format!("{} - {}", r.stage_label, fmt_date(r.completed_on));
+        let selected = records.iter().find(|r| r.id == *id).unwrap();
+        ComboBox::from_id_salt("refresh_base")
+            .selected_text(label(selected))
+            .show_ui(ui, |ui| {
+                for r in &records {
+                    ui.selectable_value(id, r.id.clone(), label(r));
+                }
+            });
+        ui.label("Due stage");
+        let stage = |i| {
+            format!(
+                "{} (+{} months)",
+                stage_label(v.rule, i),
+                crate::schedule::stage_at(v.rule, i)
+                    .interval_months
+                    .unwrap_or_default()
+            )
+        };
+        ComboBox::from_id_salt("refresh_target")
+            .selected_text(stage(*target))
+            .show_ui(ui, |ui| {
+                for i in stages {
+                    ui.selectable_value(target, i, stage(i));
+                }
+            });
+        let base = records.iter().find(|r| r.id == *id).unwrap();
+        if let Some(current) = v.info.due_on {
+            ui.label(format!(
+                "Current: {} due {}",
+                v.info.next_stage_label,
+                fmt_date(current)
+            ));
+        }
+        if let Some(date) = crate::schedule::add_interval(v.rule, *target, base.completed_on) {
+            ui.label(
+                RichText::new(format!(
+                    "New: {} due {}",
+                    stage_label(v.rule, *target),
+                    fmt_date(date)
+                ))
+                .strong(),
+            );
+            if pair.override_.is_some() {
+                ui.label("This replaces the saved date for this test.");
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Apply date").clicked() {
+                    action = Some(
+                        if *target == default.next_stage_index && Some(date) == default.due_on {
+                            Op::RefreshDefault
+                        } else {
+                            Op::Refresh(id.clone(), *target)
+                        },
+                    );
+                    close = true;
+                }
+                close |= ui.button("Cancel").clicked();
+            });
+        } else {
+            close = ui.button("Cancel").clicked();
+        }
+    });
+    if close {
+        state.refresh = None;
+    }
+    action
 }
 
 fn pair_state<'a>(data: &'a Data, staff_id: &str, test_id: &str) -> PairState<'a> {
@@ -890,6 +1053,7 @@ fn apply(cx: &mut Ctx, state: &mut DetailState, staff_id: &str, test_id: &str, o
         Op::Delay { .. } => ("Delay note added", true),
         Op::DeleteDelay(_) => ("Delay note deleted", false),
         Op::Skip(_) => ("Stage skipped", false),
+        Op::RefreshDefault | Op::Refresh(_, _) => ("Due date refreshed", true),
         Op::Due(Some(_)) => ("Due date set", false),
         Op::Due(None) => ("Due date cleared", false),
         // A changed assignment makes any open form stale.
@@ -916,6 +1080,8 @@ fn apply(cx: &mut Ctx, state: &mut DetailState, staff_id: &str, test_id: &str, o
             }
             Op::DeleteDelay(id) => ops::delete_delay_note(d, a, &id),
             Op::Skip(stage) => ops::set_skipped(d, a, s, t, stage, true),
+            Op::Refresh(base, target) => ops::refresh_due(d, a, s, t, &base, target),
+            Op::RefreshDefault => ops::set_due_override(d, a, s, t, None),
             Op::Due(due) => ops::set_due_override(d, a, s, t, due),
             Op::Assign(st) => ops::set_assignment(d, a, s, t, st),
         }

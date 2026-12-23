@@ -106,7 +106,7 @@ pub(super) fn preview(stages: &[Stage]) -> String {
 
 pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut ScheduleTab) {
     let pal = cx.pal;
-    let editing = cx.session.is_editing();
+    let editing = cx.session.is_editing() && cx.session.is_admin();
     let data = cx.session.data();
     // Drop drafts of deleted rules; reset drafts whose rule changed underneath.
     st.drafts
@@ -173,7 +173,7 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut ScheduleTab) {
         )
         .color(pal.muted),
     );
-    if let Some(a) = act {
+    if let Some(a) = act.filter(|_| editing) {
         run(cx, st, a);
     }
 }

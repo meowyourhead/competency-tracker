@@ -768,6 +768,7 @@ mod tests {
         d.settings.initial_due_days = Some(30);
         d.staff.push(staff("p-1", "Alice", "MLT", &["t-ca"]));
         let mk = |due: NaiveDate, at: Ts| DueOverride {
+            target_stage: None,
             staff_id: "p-1".into(),
             test_id: "t-ca".into(),
             due_on: due,

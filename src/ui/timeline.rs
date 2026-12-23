@@ -1,7 +1,6 @@
 //! The competency timeline in the detail panel: every completion placed to
 //! scale on a time axis, coloured by stage (Initial, the one-off stages after
-//! it, and the repeating Annual), with today and the next due date, and a
-//! stage key underneath that says when each stage was done.
+//! it, and the repeating Annual), with today and the next due date.
 
 use chrono::{Datelike, NaiveDate};
 use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
@@ -91,7 +90,6 @@ pub(crate) fn show(
             RichText::new("Nothing completed yet. Completions appear here as they're recorded.")
                 .color(pal.muted),
         );
-        stage_key(ui, pal, rule, pair);
         return;
     }
     let mut start = done.first().map_or(today, |r| r.completed_on);
@@ -238,7 +236,6 @@ pub(crate) fn show(
     }
     place_labels(&painter, pal, rect, line_y, marks);
     ui.add_space(6.0);
-    stage_key(ui, pal, rule, pair);
 }
 
 /// Puts each mark's two labels (above and below the axis) on the first of
@@ -299,61 +296,6 @@ fn place_labels(
             );
         }
     }
-}
-
-/// One entry per stage of the rule: its colour, name, and when it was done.
-fn stage_key(ui: &mut Ui, pal: &Palette, rule: &Rule, pair: &PairState) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(22.0, 8.0);
-        for (i, stage) in rule.stages.iter().enumerate() {
-            let i = i as u32;
-            let kind = stage_kind(rule, i);
-            let value = if kind == StageKind::Recurring {
-                let mut reps: Vec<_> = pair
-                    .records
-                    .iter()
-                    .filter(|r| r.stage_index >= i)
-                    .map(|r| r.completed_on)
-                    .collect();
-                reps.sort();
-                match (reps.len(), reps.last()) {
-                    (0, _) | (_, None) => "Not yet".to_owned(),
-                    (1, Some(d)) => fmt_date(*d),
-                    (k, Some(d)) => format!("{k} done, last {}", fmt_date(*d)),
-                }
-            } else if let Some(r) = pair.records.iter().find(|r| r.stage_index == i) {
-                fmt_date(r.completed_on)
-            } else if pair.skipped.contains(&i) {
-                // A stage that doesn't apply to this person or test.
-                "N/A".to_owned()
-            } else {
-                "Not yet".to_owned()
-            };
-            let done = value != "Not yet" && value != "N/A";
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                    let color = stage_color(pal, kind);
-                    if done {
-                        ui.painter().circle_filled(dot.center(), 4.5, color);
-                    } else {
-                        ui.painter()
-                            .circle_stroke(dot.center(), 4.0, Stroke::new(1.5, color));
-                    }
-                    ui.label(RichText::new(&stage.label).size(12.5).color(pal.muted));
-                });
-                let color = if done { pal.text } else { pal.muted };
-                ui.label(
-                    RichText::new(value)
-                        .family(medium())
-                        .size(13.5)
-                        .color(color),
-                );
-            });
-        }
-    });
 }
 
 #[cfg(test)]

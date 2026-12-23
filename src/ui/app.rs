@@ -381,7 +381,13 @@ impl TrackerApp {
         app
     }
 
-    /// No prefs file, light theme.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn new_for_admin_test(mut session: Session) -> Self {
+        session.grant_test_admin();
+        Self::new_for_test(session)
+    }
+
     pub fn new_for_test(session: Session) -> Self {
         Self::build(session, Prefs::default(), None)
     }

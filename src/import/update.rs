@@ -1056,6 +1056,7 @@ mod tests {
         cur.records.retain(|r| r.stage_index < 2);
         let (amy, test) = pair(&cur, "Amy");
         cur.due_overrides.push(DueOverride {
+            target_stage: None,
             staff_id: amy,
             test_id: test,
             due_on: ymd(2026, 11, 18),

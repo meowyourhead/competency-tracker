@@ -551,7 +551,9 @@ mod tests {
         assert_eq!(content(&d), all);
         assert_eq!(d.undo, undo, "the changes can be reverted again");
         assert!(d.audit[..audit.len()].iter().all(|e| !e.reverted));
-        assert!(d.audit[audit.len()..audit.len() + 2].iter().all(|e| e.reverted));
+        assert!(d.audit[audit.len()..audit.len() + 2]
+            .iter()
+            .all(|e| e.reverted));
         let last = d.audit.last().unwrap();
         assert_eq!(last.action, "history.undo_revert");
         assert!(last.detail.starts_with("Undid revert: Reverted 2 changes"));

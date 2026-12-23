@@ -96,7 +96,7 @@ pub struct DueInfo {
     pub last_completed_on: Option<NaiveDate>,
 }
 
-fn add_interval(rule: &Rule, stage_idx: u32, from: NaiveDate) -> Option<NaiveDate> {
+pub(crate) fn add_interval(rule: &Rule, stage_idx: u32, from: NaiveDate) -> Option<NaiveDate> {
     let months = stage_at(rule, stage_idx).interval_months?;
     from.checked_add_months(Months::new(months))
 }
@@ -144,6 +144,12 @@ pub fn next_due(rule: &Rule, s: &PairState, settings: &Settings) -> DueInfo {
             })
     };
     if let Some(o) = s.override_.filter(|o| !excluded_semi(o)) {
+        if let Some(stage) = o
+            .target_stage
+            .filter(|&i| stage_at(rule, i).interval_months.is_some())
+        {
+            next = stage;
+        }
         due_on = Some(o.due_on);
         source = match o.source {
             OverrideSource::Excel => DueSource::Excel,
@@ -333,6 +339,7 @@ mod tests {
         for stage in [0, 1] {
             let v = recs(&[(stage, ymd(2025, 8, 31))]);
             let mut imported = DueOverride {
+                target_stage: None,
                 staff_id: "st".into(),
                 test_id: "t".into(),
                 due_on: ymd(2026, 2, 28),
@@ -369,6 +376,7 @@ mod tests {
         assert_eq!(i.next_stage_label, "1st Annual");
         assert_eq!(i.due_on, Some(ymd(2025, 7, 2)));
         let imported = DueOverride {
+            target_stage: None,
             staff_id: "st".into(),
             test_id: "t".into(),
             due_on: ymd(2025, 1, 2),
@@ -445,6 +453,7 @@ mod tests {
         let r = Rule::default_global();
         let v = recs(&[(0, ymd(2024, 5, 2))]);
         let mut o = DueOverride {
+            target_stage: None,
             staff_id: "st".into(),
             test_id: "t".into(),
             due_on: ymd(2027, 3, 24),

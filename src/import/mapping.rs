@@ -1319,6 +1319,7 @@ pub fn build_import(
                 {
                     report.excel_overrides.push(line);
                     overrides.push(DueOverride {
+                        target_stage: None,
                         staff_id: staff.id.clone(),
                         test_id: tid.clone(),
                         due_on: x,
@@ -1350,6 +1351,7 @@ pub fn build_import(
                             .push(format!("{line} (+{k} years from a record)"));
                     } else {
                         overrides.push(DueOverride {
+                            target_stage: None,
                             staff_id: staff.id.clone(),
                             test_id: tid.clone(),
                             due_on: x,
@@ -1365,6 +1367,7 @@ pub fn build_import(
         }
         if let Some(due_on) = due {
             overrides.push(DueOverride {
+                target_stage: None,
                 staff_id: staff.id.clone(),
                 test_id: tid.clone(),
                 due_on,

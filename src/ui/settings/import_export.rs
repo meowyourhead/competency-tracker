@@ -26,7 +26,7 @@ enum Export {
 /// Returns true when the user asked to open the import wizard.
 pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut ImportTab) -> bool {
     let pal = cx.pal;
-    let editing = cx.session.is_editing();
+    let editing = cx.session.is_editing() && cx.session.is_admin();
     let mut wizard = false;
     card(ui, pal, "Import from Excel", |ui| {
         ui.label(

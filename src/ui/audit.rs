@@ -15,14 +15,13 @@ use egui_phosphor::regular as icon;
 use crate::dates::fmt_date;
 use crate::model::{AuditEntry, Data, Id};
 use crate::query::{distinct_audit_users, filter_audit_indexed, AuditFilter};
-use crate::undo;
 use crate::session::Session;
 use crate::ui::app::{Ctx, Toast};
 use crate::ui::theme::{medium, Palette};
 use crate::ui::widgets::{
-    chip_select, date_picker_opt, empty_state, search_box, section_chip, section_color,
-    SEARCH_W,
+    chip_select, date_picker_opt, empty_state, search_box, section_chip, section_color, SEARCH_W,
 };
+use crate::undo;
 
 /// Height of one list row (a single line of text).
 const ROW_H: f32 = 24.0;
@@ -131,7 +130,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut AuditState) {
         state.filter = default_filter(cx.today);
         state.ranged = true;
     }
-    let editing = cx.session.is_editing();
+    let editing = cx.session.is_editing() && cx.session.is_admin();
     let rev = cx.session.revision();
     // Something changed since the point was chosen (or editing ended): drop it.
     if state.point.is_some_and(|p| p.rev != rev) || !editing {
@@ -151,7 +150,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut AuditState) {
             Some(false) => state.point = None,
             None => {}
         }
-    } else {
+    } else if cx.session.is_admin() {
         if undo_revert_bar(ui, cx, &mut state.confirm_undo) {
             let msg = match cx.session.undo_revert(cx.now) {
                 Ok(_) => "Revert undone".to_owned(),
@@ -192,7 +191,14 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut AuditState) {
         point: state.point.map(|p| p.index),
     };
     let mut chosen = None;
-    range_line(ui, pal, &mut state.filter, cx.today, entries.len(), data.audit.len());
+    range_line(
+        ui,
+        pal,
+        &mut state.filter,
+        cx.today,
+        entries.len(),
+        data.audit.len(),
+    );
     ui.add_space(6.0);
     if entries.is_empty() {
         let (title, body) = if data.audit.is_empty() {
@@ -343,10 +349,7 @@ fn range_line(
     let six = default_from(today);
     let is_default = f.from == Some(six) && f.to.is_none();
     let what = match (f.from, f.to) {
-        _ if is_default => format!(
-            "Showing the last 6 months: {} to today",
-            fmt_date(six)
-        ),
+        _ if is_default => format!("Showing the last 6 months: {} to today", fmt_date(six)),
         (None, None) => "Showing all dates".to_owned(),
         (Some(a), None) => format!("Showing {} to today", fmt_date(a)),
         (None, Some(b)) => format!("Showing everything up to {}", fmt_date(b)),
@@ -359,10 +362,7 @@ fn range_line(
                 .family(medium())
                 .color(pal.text),
         );
-        ui.label(
-            RichText::new(format!("\u{b7}  {shown} of {total} changes"))
-                .color(pal.muted),
-        );
+        ui.label(RichText::new(format!("\u{b7}  {shown} of {total} changes")).color(pal.muted));
         if is_default {
             if ui.link("Show all dates").clicked() {
                 f.from = None;
@@ -584,7 +584,8 @@ fn row(ui: &mut egui::Ui, rc: &RowCx, index: usize, e: &AuditEntry) -> Option<us
             pal.red_fg,
         );
     } else if hovered && steps.is_some() {
-        ui.painter().rect_filled(rect.expand2(Vec2::new(6.0, 0.0)), 4.0, pal.grey_bg);
+        ui.painter()
+            .rect_filled(rect.expand2(Vec2::new(6.0, 0.0)), 4.0, pal.grey_bg);
     }
     if is_point {
         // The point gone back to: everything above this rule is reverted.
@@ -659,7 +660,11 @@ fn row(ui: &mut egui::Ui, rc: &RowCx, index: usize, e: &AuditEntry) -> Option<us
             });
         },
     );
-    if clicked { steps } else { None }
+    if clicked {
+        steps
+    } else {
+        None
+    }
 }
 
 fn filters(ui: &mut egui::Ui, pal: &Palette, data: &Data, f: &mut AuditFilter, today: NaiveDate) {

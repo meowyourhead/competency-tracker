@@ -10,6 +10,18 @@ This is a short guide for setting the app up on the lab's shared folder and chec
    `{"data_dir": "D:\\Some\\Other\\Folder"}`
    A path that is not a full path is read relative to the exe's folder.
 
+### Admin mode
+
+In edit mode, open **Settings > Admins**, enter the shared password, then choose **Unlock admin mode**. Choose **Add current user as admin** to remember the Windows account shown. That account automatically gets admin access when it starts editing this tracker. The domain or computer name is part of the match. Only register individual accounts, because everyone using a shared Windows login gets its permissions.
+
+**Lock admin mode** locks the current session. **Remove my automatic admin access** stops automatic access on subsequent sessions. Password unlock remains available. Update all copies before enabling this option. Older versions can discard saved accounts when they save shared data.
+
+Admins can manage sections, tests, schedules, shared settings, imports, archives, updates and history rollback. Standard users can record competencies, refresh individual dates, export reports and change display preferences.
+
+### Refreshing one due date
+
+Open a person's test and select **Refresh due date**. Choose a completed entry and a due stage. The preview adds the selected stage's configured interval to that completion. **Apply date** replaces the pending date for this test without changing any completions. A custom selection is saved as an override until cleared or superseded by a new completion.
+
 ## 2. Bringing in the Excel workbook
 
 1. Open the app and go to Settings, then Import & export, then "Import from Excel...".

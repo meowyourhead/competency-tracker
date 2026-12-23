@@ -311,7 +311,7 @@ fn plural(n: usize) -> &'static str {
 }
 
 pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut Review) {
-    let editing = cx.session.is_editing();
+    let editing = cx.session.is_editing() && cx.session.is_admin();
     if !editing {
         st.confirm = None;
         st.edit = None;

@@ -44,15 +44,19 @@ impl Health {
     ];
 
     fn of(i: &DueItem) -> Health {
-        match i.status {
+        Self::from_status(i.status, i.info.last_completed_on.is_some())
+    }
+
+    pub(crate) fn from_status(status: DueStatus, completed: bool) -> Health {
+        match status {
             DueStatus::Overdue => Health::Overdue,
             DueStatus::DueSoon => Health::DueSoon,
-            _ if i.info.last_completed_on.is_none() => Health::NotDone,
+            _ if !completed => Health::NotDone,
             _ => Health::UpToDate,
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Health::Overdue => "Overdue",
             Health::DueSoon => "Due soon",
@@ -259,48 +263,63 @@ fn card<R>(
 
 /// Section, staff member and assessment status; Clear filters when any is set.
 fn filters(ui: &mut egui::Ui, pal: &Palette, data: &Data, all: &[&DueItem], f: &mut SummaryFilter) {
-    let sections: Vec<(Id, String)> = data
+    let sections: Vec<_> = data
         .sections_sorted()
         .into_iter()
         .filter(|s| !s.retired)
-        .map(|s| (s.id.clone(), s.name.clone()))
         .collect();
-    // People with at least one assessment (in the chosen section).
-    let mut people: BTreeMap<String, Id> = BTreeMap::new();
-    for i in all
-        .iter()
-        .filter(|i| f.section.as_ref().is_none_or(|s| *s == i.section_id))
-    {
-        people.insert(i.staff_name.to_lowercase(), i.staff_id.clone());
-    }
-    let names: HashMap<&Id, &str> = all
-        .iter()
-        .map(|i| (&i.staff_id, i.staff_name.as_str()))
-        .collect();
-    let staff: Vec<(Id, String)> = people
-        .into_values()
-        .map(|id| {
-            let n = names.get(&id).copied().unwrap_or_default().to_owned();
-            (id, n)
-        })
-        .collect();
-    if f.staff
+    if f.section
         .as_ref()
-        .is_some_and(|s| !staff.iter().any(|(id, _)| id == s))
+        .is_some_and(|id| !sections.iter().any(|s| &s.id == id))
     {
-        f.staff = None;
+        f.section = None;
     }
-    let statuses: Vec<(Health, String)> = [
-        Health::Overdue,
-        Health::DueSoon,
-        Health::NotDone,
-        Health::UpToDate,
-    ]
-    .into_iter()
-    .map(|h| (h, h.label().to_owned()))
-    .collect();
     ui.horizontal_wrapped(|ui| {
-        chip_select(ui, "Section", &mut f.section, &sections);
+        if let Some(pick) = crate::ui::sections::section_pills(
+            ui,
+            pal,
+            data,
+            &sections,
+            f.section.as_deref(),
+            "All",
+        ) {
+            f.section = pick;
+        }
+        ui.add_space(6.0);
+        // People with at least one assessment (in the chosen section).
+        let mut people: BTreeMap<String, Id> = BTreeMap::new();
+        for i in all
+            .iter()
+            .filter(|i| f.section.as_ref().is_none_or(|s| *s == i.section_id))
+        {
+            people.insert(i.staff_name.to_lowercase(), i.staff_id.clone());
+        }
+        let names: HashMap<&Id, &str> = all
+            .iter()
+            .map(|i| (&i.staff_id, i.staff_name.as_str()))
+            .collect();
+        let staff: Vec<(Id, String)> = people
+            .into_values()
+            .map(|id| {
+                let n = names.get(&id).copied().unwrap_or_default().to_owned();
+                (id, n)
+            })
+            .collect();
+        if f.staff
+            .as_ref()
+            .is_some_and(|s| !staff.iter().any(|(id, _)| id == s))
+        {
+            f.staff = None;
+        }
+        let statuses: Vec<(Health, String)> = [
+            Health::Overdue,
+            Health::DueSoon,
+            Health::NotDone,
+            Health::UpToDate,
+        ]
+        .into_iter()
+        .map(|h| (h, h.label().to_owned()))
+        .collect();
         chip_select(ui, "Staff member", &mut f.staff, &staff);
         chip_select(ui, "Status", &mut f.health, &statuses);
         if f.any()
@@ -511,7 +530,7 @@ fn kpi_cell(
 }
 
 /// Each section: its share of current assessments as a bar split by status,
-/// the percentage, and how many are overdue. Clicking a row filters by it;
+/// the percentage, and how many are overdue. Clicking a row opens the section.
 /// the button at its end opens the section on the Sections page.
 fn sections_card(
     ui: &mut egui::Ui,
@@ -533,7 +552,6 @@ fn sections_card(
             *current.entry(i.section_id.as_str()).or_default() += 1;
         }
     }
-    let mut clicked = None;
     let mut open = None;
     card(
         ui,
@@ -563,10 +581,8 @@ fn sections_card(
                 let selected = f.section.as_deref() == Some(s.id.as_str());
                 let color = section_color(data, &s.id).unwrap_or(pal.muted);
                 let (row, go) = section_row(ui, pal, &s.name, color, name_w, counts, pct, selected);
-                if go.clicked() {
+                if go.clicked() || row.clicked() {
                     open = Some(Pick::Section(s.id.clone()));
-                } else if row.clicked() {
-                    clicked = Some((s.id.clone(), selected));
                 }
             }
             ui.add_space(6.0);
@@ -583,9 +599,6 @@ fn sections_card(
             });
         },
     );
-    if let Some((id, was)) = clicked {
-        f.section = if was { None } else { Some(id) };
-    }
     open
 }
 
@@ -645,7 +658,6 @@ fn section_row(
             pal.red_fg,
         );
     }
-    // Over the row, so a click on it doesn't also filter.
     let go_rect = Rect::from_center_size(
         egui::pos2(rect.right() - GO_W / 2.0, rect.center().y),
         Vec2::splat(26.0),
@@ -682,7 +694,7 @@ fn section_row(
     let label = format!("{name} {pct}% current");
     resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, &label));
     let resp = resp.on_hover_text(format!(
-        "{name}: {total} assessments\nUp to date {}, due soon {}, overdue {}, not done yet {}\nClick to show only this section",
+        "{name}: {total} assessments\nUp to date {}, due soon {}, overdue {}, not done yet {}\nClick to open this section",
         counts[0], counts[1], counts[2], counts[3]
     ))
     .on_hover_cursor(CursorIcon::PointingHand);

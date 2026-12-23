@@ -17,6 +17,17 @@ fn harness(app: TrackerApp) -> Harness<'static, TrackerApp> {
         .build_ui_state(|ui, app: &mut TrackerApp| app.show_root(ui), app)
 }
 
+#[cfg(debug_assertions)]
+fn admin_app(s: Session) -> TrackerApp {
+    TrackerApp::new_for_admin_test(s)
+}
+
+#[cfg(not(debug_assertions))]
+fn admin_app(mut s: Session) -> TrackerApp {
+    assert!(s.unlock_admin(&std::env::var("TRACKER_TEST_PASSWORD").unwrap()));
+    TrackerApp::new_for_test(s)
+}
+
 fn session(dir: &tempfile::TempDir, pid: u32) -> Session {
     let data_dir = DataDir {
         root: dir.path().join("CompetencyData"),
@@ -217,7 +228,7 @@ fn seeded(dir: &tempfile::TempDir, agnes_days_ago: u64) -> Harness<'static, Trac
         d.records.push(initial("p-bram", "t-arch", 30));
     })
     .unwrap();
-    let mut h = harness(TrackerApp::new_for_test(s));
+    let mut h = harness(admin_app(s));
     h.run();
     h
 }
@@ -258,16 +269,65 @@ fn summary_status_figure_filters_and_toggles_back() {
     );
 }
 
+#[cfg(windows)]
 #[test]
-fn summary_section_row_filters_by_section() {
+fn current_windows_user_can_opt_in_to_admin_on_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    go_settings_tab(&mut h, "Admins");
+    button(&h, "Add current user as admin").click();
+    h.run();
+    button(&h, "Remove my automatic admin access");
+    button(&h, "Stop editing").click();
+    h.run();
+    drop(h);
+    let reopened = session(&dir, 2);
+    assert!(reopened.is_editing());
+    assert!(reopened.is_admin());
+}
+
+#[test]
+fn staff_and_status_filters_work_in_sections_and_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    button(&h, "Sections").click();
+    h.run();
+    h.get_by_label_contains("Staff member  ").click();
+    h.run();
+    h.query_all_by_label("Agnes").last().unwrap().click();
+    h.run();
+    h.get_by_label_contains("Staff member: Agnes");
+    assert!(h.query_by_label("Bram \u{b7} Architect").is_none());
+    button(&h, "All").click();
+    h.run();
+    h.get_by_label_contains("Status  ").click();
+    h.run();
+    h.get_by_label("Up to date").click();
+    h.run();
+    h.get_by_label("No matches");
+    button(&h, "Clear filters").click();
+    h.run();
+    h.get_by_label("Bram \u{b7} Architect");
+}
+
+#[test]
+fn summary_tokens_filter_and_section_rows_navigate() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = seeded(&dir, 365);
     assert!(h.query_by_label("Clear filters").is_none());
-    h.get_by_label("Chemistry 50% current").click();
+    button(&h, "Chemistry").click();
     h.run();
-    h.get_by_label("Clear filters").click();
+    h.get_by_label("Clear filters");
+    button(&h, "All").click();
     h.run();
     assert!(h.query_by_label("Clear filters").is_none());
+    h.get_by_label("Chemistry 50% current").click();
+    h.run();
+    button(&h, "All");
+    button(&h, "Edit sections and tests").click();
+    h.run();
+    button(&h, "Back to section");
+    button(&h, "Chemistry");
 }
 
 #[test]
@@ -421,7 +481,7 @@ fn all_sections_is_one_table_grouped_by_section() {
     h.run();
     button(&h, "Sections").click();
     h.run();
-    button(&h, "All sections").click();
+    button(&h, "All").click();
     h.run();
     // One table: both sections' columns, one row per person.
     h.get_by_label("Agnes \u{b7} Cobas");
@@ -536,6 +596,35 @@ fn six_completions(dir: &tempfile::TempDir) -> (Harness<'static, TrackerApp>, Ve
     let mut h = harness(TrackerApp::new_for_test(s));
     h.run();
     (h, lines)
+}
+
+#[test]
+fn refresh_selects_earlier_completion_and_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _) = six_completions(&dir);
+    open_cell(&mut h, "Agnes \u{b7} Cobas");
+    button(&h, "Refresh due date").click();
+    h.run();
+    h.get_by_value(&format!(
+        "4th Annual - {}",
+        fmt_date(h.state().session().data().records[5].completed_on)
+    ))
+    .click();
+    h.run();
+    h.get_by_label_contains("3rd Annual - ").click();
+    h.run();
+    h.get_by_value("5th Annual (+12 months)").click();
+    h.run();
+    h.get_by_label("6th Annual (+12 months)").click();
+    h.run();
+    let expected = h.state().session().data().records[4].completed_on + chrono::Months::new(12);
+    h.get_by_label(&format!("New: 6th Annual due {}", fmt_date(expected)));
+    button(&h, "Apply date").click();
+    h.run();
+    let d = h.state().session().data();
+    assert_eq!(d.records.len(), 6);
+    assert_eq!(d.due_overrides[0].due_on, expected);
+    h.get_by_label("for 6th Annual");
 }
 
 #[test]
@@ -877,8 +966,8 @@ fn skip_stage_asks_first() {
     let skipped = &h.state().session().data().skipped;
     assert_eq!(skipped.len(), 1);
     assert_eq!(skipped[0].stage_index, 1);
-    // It reads as not applicable, in the panel's list of stages.
-    h.get_by_label("N/A");
+    h.get_by_label("Pending - not completed");
+    h.get_by_label_contains("Next due ");
     assert!(h.query_by_label("Skipped").is_none());
 }
 
@@ -899,6 +988,15 @@ fn clear_due_date_needs_an_override() {
     button(&h, "Set due date").click();
     h.run();
     assert!(!button(&h, "Clear").accesskit_node().is_disabled());
+    button(&h, "Cancel").click();
+    h.run();
+    button(&h, "Refresh due date").click();
+    h.run();
+    assert_eq!(h.state().session().data().due_overrides.len(), 1);
+    button(&h, "Apply date").click();
+    h.run();
+    assert!(h.state().session().data().due_overrides.is_empty());
+    assert_eq!(h.state().session().data().records.len(), 2);
 }
 
 #[test]
@@ -1159,7 +1257,7 @@ fn all_sections_lists_every_section() {
         h.query_by_label("Cara \u{b7} Ruby").is_none(),
         "one section at first"
     );
-    button(&h, "All sections").click();
+    button(&h, "All").click();
     h.run();
     h.get_by_label("Agnes \u{b7} Cobas");
     h.get_by_label("Cara \u{b7} Ruby");
@@ -1466,6 +1564,7 @@ fn refresh_annual_rule_reviews_imports_and_keeps_manual_dates() {
             let due_on = record.completed_on + chrono::Months::new(6) + chrono::Days::new(offset);
             d.records.push(record);
             d.due_overrides.push(DueOverride {
+                target_stage: None,
                 staff_id: id.into(),
                 test_id: "t".into(),
                 due_on,
@@ -1476,7 +1575,7 @@ fn refresh_annual_rule_reviews_imports_and_keeps_manual_dates() {
         }
     })
     .unwrap();
-    let mut h = harness(TrackerApp::new_for_test(s));
+    let mut h = harness(admin_app(s));
     h.set_size(egui::vec2(1280.0, 1400.0));
     go_settings_tab(&mut h, "Schedule");
     h.query_all_by_label("Refresh semi-annual dates")
@@ -1505,6 +1604,21 @@ fn refresh_annual_rule_reviews_imports_and_keeps_manual_dates() {
         due.due_on,
         Some(d.records[0].completed_on + chrono::Months::new(12))
     );
+}
+
+#[test]
+fn standard_user_needs_password_to_change_shared_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(TrackerApp::new_for_test(session(&dir, 1)));
+    go_settings_tab(&mut h, "Sections & tests");
+    assert!(button(&h, "Chemistry").accesskit_node().is_disabled());
+    button(&h, "Admins").click();
+    h.run();
+    assert!(h.query_by_label("Windows login name").is_none());
+    h.get_by_label("Admin password");
+    button(&h, "Sections").click();
+    h.run();
+    assert!(!has_button(&h, "Edit sections and tests"));
 }
 
 #[test]
@@ -1772,7 +1886,7 @@ fn confirm_all_unconfirmed() {
         }
     })
     .unwrap();
-    let mut h = harness(TrackerApp::new_for_test(s));
+    let mut h = harness(admin_app(s));
     h.run();
     go_settings_tab(&mut h, "Import & export");
     button(&h, "Confirm all").click();
@@ -1831,7 +1945,7 @@ fn review_list(dir: &tempfile::TempDir) -> Harness<'static, TrackerApp> {
         }
     })
     .unwrap();
-    let mut h = harness(TrackerApp::new_for_test(s));
+    let mut h = harness(admin_app(s));
     h.run();
     go_settings_tab(&mut h, "Import & export");
     h
@@ -2052,8 +2166,8 @@ fn history_reverts_the_latest_change_first() {
     // Viewing: no reverting.
     button(&h, "Stop editing").click();
     h.run();
-    let b = h.get_by_label_contains("Revert latest change");
-    assert!(b.accesskit_node().is_disabled());
+    assert!(h.query_by_label_contains("Revert latest change").is_none());
+    assert!(!h.state().session().is_admin());
 }
 
 #[test]
