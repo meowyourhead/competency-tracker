@@ -1607,6 +1607,74 @@ fn refresh_annual_rule_reviews_imports_and_keeps_manual_dates() {
 }
 
 #[test]
+fn admin_can_save_selective_permissions_without_restricting_admins() {
+    use competency_tracker::model::Permission;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    h.set_size(egui::vec2(1280.0, 1600.0));
+    go_settings_tab(&mut h, "Admins");
+    button(&h, "View only").click();
+    h.run();
+    h.get_by_label("Mark competencies complete").click();
+    h.run();
+    button(&h, "Save permissions").click();
+    h.run();
+    let s = h.state().session();
+    assert_eq!(s.data().user_permissions.len(), 1);
+    for &(p, _) in Permission::ALL {
+        assert!(s.can_edit(p));
+    }
+    button(&h, "Lock admin mode").click();
+    h.run();
+    assert!(!h.state().session().is_admin());
+    assert!(h.query_by_label("Save permissions").is_none());
+    open_cell(&mut h, "Agnes \u{b7} Cobas");
+    assert!(!button(&h, "Mark complete").accesskit_node().is_disabled());
+    for label in ["Skip stage", "Set due date", "Add delay note"] {
+        assert!(button(&h, label).accesskit_node().is_disabled());
+    }
+    assert!(!has_button(&h, "Refresh due date"));
+    assert!(!has_button(&h, "Edit sections and tests"));
+    button(&h, "Stop editing").click();
+    h.run();
+    drop(h);
+    let mut s = session(&dir, 2);
+    assert!(s.can_edit(Permission::Complete));
+    assert!(!s.allows(Permission::Export));
+    assert!(!s.set_user_permissions(now_ts(), Default::default()));
+}
+
+#[test]
+fn standard_defaults_allow_competency_work_but_block_assignments_and_staff_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    go_settings_tab(&mut h, "Admins");
+    button(&h, "Lock admin mode").click();
+    h.run();
+    open_cell(&mut h, "Agnes \u{b7} Cobas");
+    for label in [
+        "Mark complete",
+        "Set due date",
+        "Refresh due date",
+        "Skip stage",
+        "Add delay note",
+    ] {
+        assert!(!button(&h, label).accesskit_node().is_disabled());
+    }
+    assert!(h
+        .get_by_label_contains("Mark N/A / Unassign")
+        .accesskit_node()
+        .is_disabled());
+    button(&h, "Close panel").click();
+    h.run();
+    go_personnel(&mut h);
+    assert!(h
+        .get_by_label_contains("Add staff")
+        .accesskit_node()
+        .is_disabled());
+}
+
+#[test]
 fn standard_user_needs_password_to_change_shared_settings() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(TrackerApp::new_for_test(session(&dir, 1)));

@@ -2,6 +2,7 @@
 //! with its stages, a live preview line, and Save / Revert. Named rules can
 //! be renamed and deleted; "New rule" copies the global rule.
 
+use crate::model::Permission;
 use std::collections::{HashMap, HashSet};
 
 use egui::{Button, DragValue, RichText, TextEdit};
@@ -106,7 +107,7 @@ pub(super) fn preview(stages: &[Stage]) -> String {
 
 pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut ScheduleTab) {
     let pal = cx.pal;
-    let editing = cx.session.is_editing() && cx.session.is_admin();
+    let editing = cx.session.can_edit(Permission::Schedule);
     let data = cx.session.data();
     // Drop drafts of deleted rules; reset drafts whose rule changed underneath.
     st.drafts
@@ -428,19 +429,29 @@ fn run(cx: &mut Ctx, st: &mut ScheduleTab, act: Act) {
     match act {
         Act::Refresh(rows) => {
             let done = format!("Due dates refreshed ({})", rows.len());
-            apply(cx, &done, "Couldn't refresh dates", |data, a| {
-                for row in rows {
-                    ops::set_due_override(data, a, &row.staff_id, &row.test_id, None)?;
-                }
-                Ok(())
-            });
+            apply(
+                cx,
+                Permission::Schedule,
+                &done,
+                "Couldn't refresh dates",
+                |data, a| {
+                    for row in rows {
+                        ops::set_due_override(data, a, &row.staff_id, &row.test_id, None)?;
+                    }
+                    Ok(())
+                },
+            );
         }
         Act::Save(id) => {
             let Some(d) = st.drafts.get(&id) else { return };
             let (name, stages) = (d.name.clone(), d.normalized());
-            apply(cx, "Rule saved", "Couldn't save the rule", |data, a| {
-                ops::update_rule(data, a, &id, &name, stages)
-            });
+            apply(
+                cx,
+                Permission::Schedule,
+                "Rule saved",
+                "Couldn't save the rule",
+                |data, a| ops::update_rule(data, a, &id, &name, stages),
+            );
         }
         Act::Revert(id) => {
             st.drafts.remove(&id);
@@ -470,9 +481,13 @@ fn run(cx: &mut Ctx, st: &mut ScheduleTab, act: Act) {
                 .map(|r| r.stages.clone())
                 .unwrap_or_default();
             let done = format!("Added {name}");
-            apply(cx, &done, "Couldn't add the rule", |d, a| {
-                ops::add_rule(d, a, &name, stages)
-            });
+            apply(
+                cx,
+                Permission::Schedule,
+                &done,
+                "Couldn't add the rule",
+                |d, a| ops::add_rule(d, a, &name, stages),
+            );
         }
     }
 }

@@ -12,6 +12,7 @@ use egui::{
 use egui_phosphor::regular as icon;
 
 use crate::dates::fmt_date;
+use crate::model::Permission;
 use crate::model::{AssignState, Data, Id, Rule, Ts};
 use crate::ops::{self, Actor, OpError};
 use crate::query::{history, split_history, HistoryEntry, HISTORY_DEFAULT};
@@ -156,6 +157,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut DetailState) {
             data,
             rule,
             editing,
+            session: cx.session,
             today: cx.today,
             info: &info,
         };
@@ -184,7 +186,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut DetailState) {
         }
         ui.add_space(10.0);
         op = actions(ui, &view, state, assign, &info);
-        if editing
+        if cx.session.can_edit(Permission::Refresh)
             && assign == Some(AssignState::Assigned)
             && op.is_none()
             && state.due_pick.is_none()
@@ -252,6 +254,7 @@ struct View<'a> {
     data: &'a Data,
     rule: &'a Rule,
     editing: bool,
+    session: &'a crate::session::Session,
     today: NaiveDate,
     info: &'a DueInfo,
 }
@@ -460,7 +463,13 @@ fn actions(
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         match assign {
             Some(AssignState::Assigned) => {
-                if ui.add_enabled(on, Button::new("Mark complete")).clicked() {
+                if ui
+                    .add_enabled(
+                        v.session.can_edit(Permission::Complete),
+                        Button::new("Mark complete"),
+                    )
+                    .clicked()
+                {
                     state.form = DetailForm::Complete {
                         date: v.today,
                         stage: info.next_stage_index,
@@ -468,7 +477,13 @@ fn actions(
                     };
                     state.error = None;
                 }
-                if ui.add_enabled(on, Button::new("Add delay note")).clicked() {
+                if ui
+                    .add_enabled(
+                        v.session.can_edit(Permission::Delay),
+                        Button::new("Add delay note"),
+                    )
+                    .clicked()
+                {
                     state.form = DetailForm::Delay {
                         note: String::new(),
                         expected: None,
@@ -476,18 +491,27 @@ fn actions(
                     state.error = None;
                 }
                 if ui
-                    .add_enabled(on, Button::new("Skip stage"))
+                    .add_enabled(
+                        v.session.can_edit(Permission::Skip),
+                        Button::new("Skip stage"),
+                    )
                     .on_hover_text(format!("Skip {}", info.next_stage_label))
                     .clicked()
                 {
                     state.confirm = Some(Confirm::Skip(info.next_stage_index));
                 }
-                if ui.add_enabled(on, Button::new("Set due date")).clicked() {
+                if ui
+                    .add_enabled(
+                        v.session.can_edit(Permission::Due),
+                        Button::new("Set due date"),
+                    )
+                    .clicked()
+                {
                     state.due_pick = Some(info.due_on.unwrap_or(v.today));
                 }
                 // A plain button (not a nested ui), so the row can wrap it.
                 let menu = ui.add_enabled(
-                    on,
+                    v.session.can_edit(Permission::Assign),
                     Button::new(format!("Mark N/A / Unassign  {}", icon::CARET_DOWN)),
                 );
                 egui::Popup::menu(&menu).show(|ui| {
@@ -501,12 +525,22 @@ fn actions(
             }
             Some(AssignState::Na) | None => {
                 if ui
-                    .add_enabled(on, Button::new(format!("{}  Assign", icon::PLUS)))
+                    .add_enabled(
+                        v.session.can_edit(Permission::Assign),
+                        Button::new(format!("{}  Assign", icon::PLUS)),
+                    )
                     .clicked()
                 {
                     op = Some(Op::Assign(Some(AssignState::Assigned)));
                 }
-                if assign.is_some() && ui.add_enabled(on, Button::new("Unassign")).clicked() {
+                if assign.is_some()
+                    && ui
+                        .add_enabled(
+                            v.session.can_edit(Permission::Assign),
+                            Button::new("Unassign"),
+                        )
+                        .clicked()
+                {
                     state.confirm = Some(Confirm::Unassign);
                 }
             }
@@ -985,7 +1019,10 @@ fn details(
                     } else if v.editing {
                         ui.horizontal(|ui| {
                             let edit = Button::new(format!("{}  Edit", icon::PENCIL_SIMPLE));
-                            if ui.add(edit).clicked() {
+                            if ui
+                                .add_enabled(v.session.can_edit(Permission::Edit), edit)
+                                .clicked()
+                            {
                                 state.form = DetailForm::EditRecord {
                                     id: r.id.clone(),
                                     date: r.completed_on,
@@ -999,7 +1036,10 @@ fn details(
                             let delete = Button::new(
                                 RichText::new(format!("{}  Delete", icon::TRASH)).color(pal.red_fg),
                             );
-                            if ui.add(delete).clicked() {
+                            if ui
+                                .add_enabled(v.session.can_edit(Permission::Delete), delete)
+                                .clicked()
+                            {
                                 state.confirm = Some(Confirm::DeleteRecord(r.id.clone()));
                             }
                         });
@@ -1020,7 +1060,7 @@ fn details(
                 }
                 HistoryEntry::Delay(n) => {
                     by_line(ui, pal, &n.by, n.at);
-                    if v.editing {
+                    if v.session.can_edit(Permission::Delay) {
                         let delete = Button::new(
                             RichText::new(format!("{}  Delete", icon::TRASH)).color(pal.red_fg),
                         );
@@ -1045,6 +1085,20 @@ fn details(
 
 /// Runs `op` through the audited operations; reports failures inline.
 fn apply(cx: &mut Ctx, state: &mut DetailState, staff_id: &str, test_id: &str, op: Op) {
+    let required = match &op {
+        Op::Complete { .. } => Permission::Complete,
+        Op::Edit { .. } => Permission::Edit,
+        Op::DeleteRecord(_) => Permission::Delete,
+        Op::Delay { .. } | Op::DeleteDelay(_) => Permission::Delay,
+        Op::Skip(_) => Permission::Skip,
+        Op::RefreshDefault | Op::Refresh(..) => Permission::Refresh,
+        Op::Due(_) => Permission::Due,
+        Op::Assign(_) => Permission::Assign,
+    };
+    if !cx.session.can_edit(required) {
+        state.error = Some("This action is restricted.".into());
+        return;
+    }
     let (s, t) = (staff_id, test_id);
     let (done, closes_form): (&str, bool) = match &op {
         Op::Complete { .. } => ("Marked complete", true),

@@ -846,6 +846,32 @@ pub fn assign_section(
 
 // ------------------------------------------------------------------- sections
 
+pub(crate) fn set_permissions(d: &mut Data, a: &Actor, permissions: Permissions) {
+    let changes = Permission::ALL
+        .iter()
+        .filter(|(p, _)| d.user_permissions.contains(p) != permissions.contains(p))
+        .map(|(p, label)| {
+            format!(
+                "{} {}",
+                if permissions.contains(p) {
+                    "Allowed"
+                } else {
+                    "Blocked"
+                },
+                label
+            )
+        })
+        .collect::<Vec<_>>();
+    d.user_permissions = permissions;
+    log(
+        d,
+        a,
+        "admin.permissions",
+        format!("Standard users: {}", changes.join(", ")),
+        &[],
+    );
+}
+
 pub(crate) fn remember_admin(d: &mut Data, a: &Actor, account: String, remember: bool) {
     let (action, detail) = if remember {
         d.admin_accounts.push(account.clone());

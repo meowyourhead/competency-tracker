@@ -12,6 +12,7 @@
 //! The header row and the name column stay put while the cells scroll; the
 //! grid is exactly as tall as its rows, so it only scrolls when they don't fit.
 
+use crate::model::Permission;
 use chrono::NaiveDate;
 use egui::text::LayoutJob;
 use std::collections::{BTreeMap, HashMap};
@@ -515,6 +516,9 @@ fn apply_action(cx: &mut Ctx, sort_by_test: &mut Option<Id>, action: Option<Grid
             };
         }
         Some(GridAction::Assign(s, t)) => {
+            if !cx.session.can_edit(Permission::Assign) {
+                return;
+            }
             let res = cx.session.mutate(cx.now, |d, a| {
                 ops::set_assignment(d, a, &s, &t, Some(AssignState::Assigned))
             });
@@ -531,7 +535,7 @@ fn apply_action(cx: &mut Ctx, sort_by_test: &mut Option<Id>, action: Option<Grid
 
 pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
     let pal = cx.pal;
-    if cx.session.is_admin() {
+    if cx.session.can_edit(Permission::Sections) {
         if let Some(editor) = &mut state.editor {
             if ui.button("Back to section").clicked() {
                 state.editor = None;
@@ -624,7 +628,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
         state.section = Some(section.id.clone());
     }
     ui.add_space(6.0);
-    if session.is_admin()
+    if session.can_edit(Permission::Sections)
         && ui
             .add_enabled(session.is_editing(), Button::new("Edit sections and tests"))
             .clicked()
@@ -633,7 +637,14 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
         return;
     }
     if state.all {
-        let action = show_all(ui, pal, data, session.is_editing(), &sections, state);
+        let action = show_all(
+            ui,
+            pal,
+            data,
+            session.can_edit(Permission::Assign),
+            &sections,
+            state,
+        );
         apply_action(cx, &mut state.sort_by_test, action);
         return;
     }
@@ -698,7 +709,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
     let action = draw_grid(
         ui,
         pal,
-        session.is_editing(),
+        session.can_edit(Permission::Assign),
         grid,
         &cols,
         &rows,

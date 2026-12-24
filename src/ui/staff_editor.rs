@@ -2,6 +2,7 @@
 //! checklist (sections → test systems). Saving applies the audited operations;
 //! Cancel discards everything.
 
+use crate::model::Permission;
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
@@ -64,7 +65,9 @@ enum Act {
 
 /// Draws the dialog; returns true once it should close (saved or cancelled).
 pub(crate) fn show(ctx: &egui::Context, cx: &mut Ctx, form: &mut StaffForm) -> bool {
-    let editing = cx.session.is_editing();
+    let staff = cx.session.can_edit(Permission::Staff);
+    let assign = cx.session.can_edit(Permission::Assign);
+    let editing = staff || (form.id.is_some() && assign);
     let data = cx.session.data();
     let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(24));
     let mut act = Act::None;
@@ -79,13 +82,15 @@ pub(crate) fn show(ctx: &egui::Context, cx: &mut Ctx, form: &mut StaffForm) -> b
             };
             ui.label(RichText::new(heading).family(serif()).size(20.0));
             ui.add_space(10.0);
-            fields(ui, form, cx.today);
+            ui.add_enabled_ui(staff, |ui| fields(ui, form, cx.today));
             ui.add_space(10.0);
             ui.label(RichText::new("Assignments").family(medium()));
             ScrollArea::vertical()
                 .max_height(300.0)
                 .auto_shrink([false, true])
-                .show(ui, |ui| assignments(ui, cx.pal, data, form));
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(assign, |ui| assignments(ui, cx.pal, data, form))
+                });
             if let Some(e) = &form.error {
                 ui.colored_label(cx.pal.red_fg, e);
             }
@@ -217,10 +222,17 @@ fn save(cx: &mut Ctx, form: &mut StaffForm) -> bool {
     };
     // Set as soon as the person exists, so a failure later never leads to a second add.
     let mut created: Option<Id> = None;
+    let staff = cx.session.can_edit(Permission::Staff);
+    let assign = cx.session.can_edit(Permission::Assign);
+    if !staff && (!assign || form.id.is_none()) {
+        return false;
+    }
     let res = cx.session.mutate(cx.now, |d, a| {
         let id = match &form.id {
             Some(id) => {
-                ops::update_staff(d, a, id, &form.name, &form.title, form.joined)?;
+                if staff {
+                    ops::update_staff(d, a, id, &form.name, &form.title, form.joined)?;
+                }
                 id.clone()
             }
             None => {
@@ -242,7 +254,7 @@ fn save(cx: &mut Ctx, form: &mut StaffForm) -> bool {
                 .staff(&id)
                 .and_then(|s| s.assignments.get(&t))
                 .map(|a| a.state);
-            if want != have {
+            if assign && want != have {
                 ops::set_assignment(d, a, &id, &t, want)?;
             }
         }

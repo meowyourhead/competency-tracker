@@ -4,6 +4,7 @@
 //! systems the same way (dragged within their section), plus the schedule
 //! rule each one uses ("Global" or a named rule).
 
+use crate::model::Permission;
 use std::collections::{HashMap, HashSet};
 
 use egui::text::{CCursor, CCursorRange};
@@ -147,7 +148,7 @@ impl SectionsTab {
 
 pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut SectionsTab) {
     let pal = cx.pal;
-    let editing = cx.session.is_editing() && cx.session.is_admin();
+    let editing = cx.session.can_edit(Permission::Sections);
     if !editing {
         st.rename = None;
         st.confirm_delete = None;
@@ -818,20 +819,30 @@ fn run(cx: &mut Ctx, st: &mut SectionsTab, act: Act) {
                 return;
             }
             match target {
-                Target::Section(id) => apply(cx, "Section renamed", "Couldn't rename", |d, a| {
-                    ops::rename_section(d, a, &id, &text)
-                }),
-                Target::Test(id) => apply(cx, "Test renamed", "Couldn't rename", |d, a| {
-                    ops::rename_test(d, a, &id, &text)
-                }),
+                Target::Section(id) => apply(
+                    cx,
+                    Permission::Sections,
+                    "Section renamed",
+                    "Couldn't rename",
+                    |d, a| ops::rename_section(d, a, &id, &text),
+                ),
+                Target::Test(id) => apply(
+                    cx,
+                    Permission::Sections,
+                    "Test renamed",
+                    "Couldn't rename",
+                    |d, a| ops::rename_test(d, a, &id, &text),
+                ),
             };
         }
         Act::Move(target, delta) => {
             match target {
-                Target::Section(id) => apply(cx, "", "Couldn't move", |d, a| {
-                    ops::move_section(d, a, &id, delta)
-                }),
-                Target::Test(id) => apply(cx, "", "Couldn't move", |d, a| {
+                Target::Section(id) => {
+                    apply(cx, Permission::Sections, "", "Couldn't move", |d, a| {
+                        ops::move_section(d, a, &id, delta)
+                    })
+                }
+                Target::Test(id) => apply(cx, Permission::Sections, "", "Couldn't move", |d, a| {
                     ops::move_test(d, a, &id, delta)
                 }),
             };
@@ -839,12 +850,16 @@ fn run(cx: &mut Ctx, st: &mut SectionsTab, act: Act) {
         Act::Retire(target, retired) => {
             let done = if retired { "Retired" } else { "Restored" };
             match target {
-                Target::Section(id) => apply(cx, done, "Couldn't update", |d, a| {
-                    ops::set_section_retired(d, a, &id, retired)
-                }),
-                Target::Test(id) => apply(cx, done, "Couldn't update", |d, a| {
-                    ops::set_test_retired(d, a, &id, retired)
-                }),
+                Target::Section(id) => {
+                    apply(cx, Permission::Sections, done, "Couldn't update", |d, a| {
+                        ops::set_section_retired(d, a, &id, retired)
+                    })
+                }
+                Target::Test(id) => {
+                    apply(cx, Permission::Sections, done, "Couldn't update", |d, a| {
+                        ops::set_test_retired(d, a, &id, retired)
+                    })
+                }
             };
         }
         Act::AskDelete(target) => {
@@ -857,19 +872,28 @@ fn run(cx: &mut Ctx, st: &mut SectionsTab, act: Act) {
             match target {
                 Target::Section(id) => {
                     st.expanded.remove(&id);
-                    apply(cx, "Section deleted", "Couldn't delete", |d, a| {
-                        ops::delete_section(d, a, &id)
-                    })
+                    apply(
+                        cx,
+                        Permission::Sections,
+                        "Section deleted",
+                        "Couldn't delete",
+                        |d, a| ops::delete_section(d, a, &id),
+                    )
                 }
-                Target::Test(id) => apply(cx, "Test deleted", "Couldn't delete", |d, a| {
-                    ops::delete_test(d, a, &id)
-                }),
+                Target::Test(id) => apply(
+                    cx,
+                    Permission::Sections,
+                    "Test deleted",
+                    "Couldn't delete",
+                    |d, a| ops::delete_test(d, a, &id),
+                ),
             };
         }
         Act::SetColor(id, color) => {
             st.color_draft = None;
             apply(
                 cx,
+                Permission::Sections,
                 "Colour updated",
                 "Couldn't change the colour",
                 |d, a| ops::set_section_color(d, a, &id, color),
@@ -878,6 +902,7 @@ fn run(cx: &mut Ctx, st: &mut SectionsTab, act: Act) {
         Act::SetRule(test_id, rule) => {
             apply(
                 cx,
+                Permission::Sections,
                 "Schedule rule updated",
                 "Couldn't change the rule",
                 |d, a| ops::set_test_rule(d, a, &test_id, rule),
@@ -885,9 +910,13 @@ fn run(cx: &mut Ctx, st: &mut SectionsTab, act: Act) {
         }
         Act::AddSection => {
             let name = st.new_section.clone();
-            if apply(cx, "Section added", "Couldn't add the section", |d, a| {
-                ops::add_section(d, a, &name)
-            })
+            if apply(
+                cx,
+                Permission::Sections,
+                "Section added",
+                "Couldn't add the section",
+                |d, a| ops::add_section(d, a, &name),
+            )
             .is_some()
             {
                 st.new_section.clear();
@@ -895,9 +924,13 @@ fn run(cx: &mut Ctx, st: &mut SectionsTab, act: Act) {
         }
         Act::AddTest(section_id) => {
             let name = st.new_test.get(&section_id).cloned().unwrap_or_default();
-            if apply(cx, "Test added", "Couldn't add the test", |d, a| {
-                ops::add_test(d, a, &section_id, &name)
-            })
+            if apply(
+                cx,
+                Permission::Sections,
+                "Test added",
+                "Couldn't add the test",
+                |d, a| ops::add_test(d, a, &section_id, &name),
+            )
             .is_some()
             {
                 st.new_test.remove(&section_id);

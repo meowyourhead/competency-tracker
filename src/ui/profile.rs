@@ -1,6 +1,7 @@
 //! One person's profile: header with the status strip and next-up line,
 //! then their tests as section cards or as one table.
 
+use crate::model::Permission;
 use chrono::NaiveDate;
 use egui::{
     Align, Button, Color32, CornerRadius, FontId, Frame, Layout, Margin, RichText, Sense, Stroke,
@@ -69,7 +70,7 @@ pub(crate) fn show(
 ) -> ProfileOut {
     let mut out = ProfileOut::default();
     let pal = cx.pal;
-    let editing = cx.session.is_editing();
+    let editing = cx.session.can_edit(Permission::Staff) || cx.session.can_edit(Permission::Assign);
     let data = cx.session.data();
     let Some(staff) = data.staff(staff_id) else {
         out.back = true;

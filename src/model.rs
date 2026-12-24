@@ -253,6 +253,65 @@ pub struct AuditEntry {
     pub reverted: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    Complete,
+    Edit,
+    Delete,
+    Delay,
+    Skip,
+    Due,
+    Refresh,
+    Assign,
+    Staff,
+    Remove,
+    Purge,
+    Export,
+    Report,
+    Sections,
+    Schedule,
+    General,
+    Import,
+    Rollback,
+    Update,
+}
+impl Permission {
+    pub const ALL: &'static [(Self, &'static str)] = &[
+        (Self::Complete, "Mark competencies complete"),
+        (Self::Edit, "Edit completed records"),
+        (Self::Delete, "Delete completed records"),
+        (Self::Delay, "Add and delete delay notes"),
+        (Self::Skip, "Skip stages"),
+        (Self::Due, "Set and clear due dates"),
+        (Self::Refresh, "Refresh individual due dates"),
+        (Self::Assign, "Assign tests and mark N/A"),
+        (Self::Staff, "Add and edit personnel"),
+        (Self::Remove, "Remove and restore personnel"),
+        (Self::Purge, "Merge or permanently delete personnel"),
+        (Self::Export, "Export status and history"),
+        (Self::Report, "Export audit reports"),
+        (Self::Sections, "Manage sections and test systems"),
+        (Self::Schedule, "Edit schedules and refresh dates in bulk"),
+        (
+            Self::General,
+            "Change shared settings and archive snapshots",
+        ),
+        (Self::Import, "Import Excel and review imported records"),
+        (Self::Rollback, "Revert changes in History"),
+        (Self::Update, "Install app updates"),
+    ];
+}
+pub type Permissions = std::collections::BTreeSet<Permission>;
+pub fn default_permissions() -> Permissions {
+    use Permission::*;
+    [
+        Complete, Edit, Delete, Delay, Skip, Due, Refresh, Export, Report, Update,
+    ]
+    .into_iter()
+    .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Data {
     pub schema_version: u32,
@@ -260,6 +319,8 @@ pub struct Data {
     pub saved_by: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub admin_accounts: Vec<String>,
+    #[serde(default = "default_permissions")]
+    pub user_permissions: Permissions,
     pub settings: Settings,
     #[serde(default)]
     pub rules: Vec<Rule>,
@@ -319,6 +380,7 @@ impl Data {
             saved_at: now,
             saved_by: user.into(),
             admin_accounts: vec![],
+            user_permissions: default_permissions(),
             settings: Settings::default(),
             default_rule_id: rule.id.clone(),
             rules: vec![rule],
@@ -336,8 +398,26 @@ impl Data {
         }
     }
 
-    /// Normalises hand-edited or older files so the default rule always resolves.
+    /// Migrate older defaults and ensure the default rule resolves.
     pub fn ensure_valid(&mut self) {
+        // The first permissions build wrote its defaults even when nobody
+        // had configured them. Explicit changes always have an audit entry.
+        use Permission::*;
+        if self.user_permissions.contains(&Staff)
+            && self.user_permissions
+                == [
+                    Complete, Edit, Delete, Delay, Skip, Due, Refresh, Assign, Staff, Remove,
+                    Purge, Export, Report,
+                ]
+                .into_iter()
+                .collect()
+            && !self
+                .audit
+                .iter()
+                .any(|entry| entry.action == "admin.permissions")
+        {
+            self.user_permissions = default_permissions();
+        }
         if !self.rules.iter().any(|r| r.id == self.default_rule_id) {
             if !self.rules.iter().any(|r| r.id == "r-global") {
                 self.rules.push(Rule::default_global());
@@ -400,6 +480,34 @@ mod tests {
         let d = Data::new_empty("jtan", sample_ts());
         let s = serde_json::to_string(&d).unwrap();
         assert_eq!(serde_json::from_str::<Data>(&s).unwrap(), d);
+    }
+
+    #[test]
+    fn standard_defaults_and_legacy_permission_migration() {
+        use Permission::*;
+        let mut data = Data::new_empty("tester", sample_ts());
+        let blocked = [
+            Assign, Staff, Remove, Purge, Sections, Schedule, General, Import, Rollback,
+        ];
+        for &(permission, _) in Permission::ALL {
+            assert_eq!(
+                data.user_permissions.contains(&permission),
+                !blocked.contains(&permission)
+            );
+        }
+        let mut previous = data.user_permissions.clone();
+        previous.remove(&Update);
+        previous.extend([Assign, Staff, Remove, Purge]);
+        data.user_permissions = previous.clone();
+        data.ensure_valid();
+        assert_eq!(data.user_permissions, default_permissions());
+        let actor = crate::ops::Actor {
+            user: "tester".into(),
+            now: sample_ts(),
+        };
+        crate::ops::set_permissions(&mut data, &actor, previous.clone());
+        data.ensure_valid();
+        assert_eq!(data.user_permissions, previous);
     }
 
     #[test]

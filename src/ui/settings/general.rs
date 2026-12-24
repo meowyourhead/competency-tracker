@@ -1,6 +1,7 @@
 //! Settings → General: thresholds and timeouts (saved together with
 //! "Save settings"), snapshot archiving, and the data folder location.
 
+use crate::model::Permission;
 use egui::{Button, DragValue, Grid, RichText};
 
 use super::{apply, card};
@@ -25,7 +26,7 @@ pub(super) struct GeneralTab {
 
 pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut GeneralTab) {
     let pal = cx.pal;
-    let editing = cx.session.is_editing() && cx.session.is_admin();
+    let editing = cx.session.can_edit(Permission::General);
     let saved = cx.session.data().settings.clone();
     if st.draft.as_ref().is_none_or(|(base, _)| *base != saved) {
         st.draft = Some((saved.clone(), saved.clone()));
@@ -58,9 +59,13 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut GeneralTab) {
     });
     if save {
         let s = draft.clone();
-        apply(cx, "Settings saved", "Couldn't save settings", |d, a| {
-            ops::update_settings(d, a, s)
-        });
+        apply(
+            cx,
+            Permission::General,
+            "Settings saved",
+            "Couldn't save settings",
+            |d, a| ops::update_settings(d, a, s),
+        );
     }
     archive(ui, cx, &saved);
     data_folder(ui, cx);
@@ -112,7 +117,10 @@ fn updates(ui: &mut egui::Ui, cx: &mut Ctx) {
         ui.horizontal(|ui| match &state {
             UpdateState::Available(r) => {
                 if ui
-                    .add_enabled(cx.session.is_admin(), Button::new("Download and install"))
+                    .add_enabled(
+                        cx.session.can_edit(Permission::Update),
+                        Button::new("Download and install"),
+                    )
                     .clicked()
                 {
                     install = Some(r.clone());
@@ -281,7 +289,7 @@ fn optional_days(
 
 fn archive(ui: &mut egui::Ui, cx: &mut Ctx, saved: &Settings) {
     let pal = cx.pal;
-    let editing = cx.session.is_editing() && cx.session.is_admin();
+    let editing = cx.session.can_edit(Permission::General);
     let mut run = false;
     card(ui, pal, "Archive", |ui| {
         let text = match saved.archive_after_days {

@@ -1,6 +1,7 @@
 //! Settings → Audit report: tick what to include, then export to Excel or PDF
 //! (see `crate::report`). Works while viewing.
 
+use crate::model::Permission;
 use std::path::Path;
 
 use chrono::NaiveDate;
@@ -101,7 +102,10 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut ReportTab) {
             ] {
                 let words = RichText::new(format!("{glyph}  {words}")).color(Color32::WHITE);
                 if ui
-                    .add_enabled(problem.is_none(), Button::new(words).fill(pal.accent))
+                    .add_enabled(
+                        cx.session.allows(Permission::Report) && problem.is_none(),
+                        Button::new(words).fill(pal.accent),
+                    )
                     .clicked()
                 {
                     export = Some(file);

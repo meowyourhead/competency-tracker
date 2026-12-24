@@ -352,6 +352,24 @@ impl Session {
         self.admin && self.is_editing()
     }
 
+    pub fn allows(&self, permission: crate::model::Permission) -> bool {
+        self.is_admin() || self.data.user_permissions.contains(&permission)
+    }
+    pub fn can_edit(&self, permission: crate::model::Permission) -> bool {
+        self.is_editing() && self.allows(permission)
+    }
+    pub fn set_user_permissions(
+        &mut self,
+        now: Ts,
+        permissions: crate::model::Permissions,
+    ) -> bool {
+        if !self.is_admin() || self.data.user_permissions == permissions {
+            return false;
+        }
+        self.mutate(now, |d, a| crate::ops::set_permissions(d, a, permissions))
+            .is_some()
+    }
+
     pub fn account(&self) -> Option<&str> {
         self.account.as_deref()
     }
@@ -539,6 +557,8 @@ impl Session {
         // Earlier changes can still be reverted, once this one is.
         let undo = std::mem::take(&mut self.data.undo);
         let mut data = data;
+        data.user_permissions
+            .clone_from(&self.data.user_permissions);
         data.admin_accounts.clone_from(&self.data.admin_accounts);
         self.data = data;
         self.data.undo = undo;

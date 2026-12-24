@@ -16,7 +16,13 @@ In edit mode, open **Settings > Admins**, enter the shared password, then choose
 
 **Lock admin mode** locks the current session. **Remove my automatic admin access** stops automatic access on subsequent sessions. Password unlock remains available. Update all copies before enabling this option. Older versions can discard saved accounts when they save shared data.
 
-Admins can manage sections, tests, schedules, shared settings, imports, archives, updates and history rollback. Standard users can record competencies, refresh individual dates, export reports and change display preferences.
+### Standard user permissions
+
+Unlock **Settings > Admins**, choose the actions standard users may perform, then select **Save permissions**. The choices apply to everyone using this tracker without admin access. Admins retain every action. Only admins can change permissions or remember an admin account.
+
+**View only** clears the listed permissions. **Restore defaults** allows competency work, individual due date changes, exports and app updates. By default, admins manage personnel, assignments, sections, schedules, shared settings, imports and history rollback. **Allow all listed actions** grants standard users these additional operations.
+
+Update all copies of the app before relying on these settings. Older builds may discard them when saving. App permissions do not control direct access to files in the shared folder.
 
 ### Refreshing one due date
 

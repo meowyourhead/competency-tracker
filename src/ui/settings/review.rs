@@ -2,6 +2,7 @@
 //! from Excel". Filters narrow the list; the actions then apply to the ticked
 //! rows, or to every row shown when none is ticked.
 
+use crate::model::Permission;
 use std::collections::HashSet;
 
 use chrono::NaiveDate;
@@ -311,7 +312,7 @@ fn plural(n: usize) -> &'static str {
 }
 
 pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut Review) {
-    let editing = cx.session.is_editing() && cx.session.is_admin();
+    let editing = cx.session.can_edit(Permission::Import);
     if !editing {
         st.confirm = None;
         st.edit = None;
@@ -786,7 +787,7 @@ fn run(cx: &mut Ctx, st: &mut Review, act: Act) {
             return;
         }
         Act::Confirm => {
-            let res = apply(cx, "", "Couldn't confirm", |d, a| {
+            let res = apply(cx, Permission::Import, "", "Couldn't confirm", |d, a| {
                 ops::confirm_records(d, a, &ids)
             });
             if let Some(n) = res {
@@ -797,6 +798,7 @@ fn run(cx: &mut Ctx, st: &mut Review, act: Act) {
         }
         Act::Due => apply(
             cx,
+            Permission::Import,
             &format!("Marked {n} record{s} as due"),
             "Couldn't mark as due",
             |d, a| ops::mark_records_due(d, a, &ids),
@@ -804,6 +806,7 @@ fn run(cx: &mut Ctx, st: &mut Review, act: Act) {
         .is_some(),
         Act::Delete => apply(
             cx,
+            Permission::Import,
             &format!("Deleted {n} record{s}"),
             "Couldn't delete",
             |d, a| ids.iter().try_for_each(|id| ops::delete_record(d, a, id)),
@@ -815,9 +818,13 @@ fn run(cx: &mut Ctx, st: &mut Review, act: Act) {
             } else {
                 format!("Put {n} record{s} back")
             };
-            apply(cx, &text, "Couldn't change the list", |d, a| {
-                ops::set_review_ignored(d, a, &ids, on)
-            })
+            apply(
+                cx,
+                Permission::Import,
+                &text,
+                "Couldn't change the list",
+                |d, a| ops::set_review_ignored(d, a, &ids, on),
+            )
             .is_some()
         }
         Act::Edit => {
@@ -831,6 +838,7 @@ fn run(cx: &mut Ctx, st: &mut Review, act: Act) {
             let (stage, date, confirm) = (f.stage, f.date, f.confirm);
             apply(
                 cx,
+                Permission::Import,
                 &format!("Changed {n} record{s}"),
                 "Couldn't change the records",
                 |d, a| {

@@ -17,6 +17,7 @@ pub(crate) fn section_editor(id: &str) -> SectionEditor {
     editor
 }
 
+use crate::model::Permission;
 use egui::{Button, Frame, Margin, RichText, Stroke};
 
 use crate::model::Data;
@@ -76,7 +77,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SettingsState) {
     if state.tab != SettingsTab::Admins || !cx.session.is_editing() {
         state.admins = Default::default();
     }
-    if !cx.session.is_admin() {
+    if !cx.session.allows(Permission::Import) {
         state.wizard = None;
     }
     if let Some(wizard) = &mut state.wizard {
@@ -103,7 +104,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SettingsState) {
     }
     ui.add_space(14.0);
     if !cx.session.is_admin() && state.tab != SettingsTab::Admins {
-        ui.label("Shared settings require admin access. Unlock admin mode in Admins.");
+        ui.label("Standard user permissions apply. Unlock full access in Admins.");
     }
     match state.tab {
         SettingsTab::Admins => admins::show(ui, cx, &mut state.admins),
@@ -159,11 +160,12 @@ pub(super) fn card<R>(
 /// success (`done`, unless empty) or that edit mode is needed.
 pub(super) fn apply<R>(
     cx: &mut Ctx,
+    permission: Permission,
     done: &str,
     fail: &str,
     f: impl FnOnce(&mut Data, &Actor) -> Result<R, OpError>,
 ) -> Option<R> {
-    if !cx.session.is_admin() {
+    if !cx.session.can_edit(permission) {
         return None;
     }
     let msg = match cx.session.mutate(cx.now, f) {

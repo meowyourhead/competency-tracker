@@ -8,6 +8,7 @@
 //! later one, marks the point with a rule under it, and asks first; the
 //! changes are then reverted in turn, latest first.
 
+use crate::model::Permission;
 use chrono::{Months, NaiveDate};
 use egui::{Align, Button, Frame, Label, Layout, Margin, Rect, RichText, ScrollArea, Stroke, Vec2};
 use egui_phosphor::regular as icon;
@@ -130,7 +131,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut AuditState) {
         state.filter = default_filter(cx.today);
         state.ranged = true;
     }
-    let editing = cx.session.is_editing() && cx.session.is_admin();
+    let editing = cx.session.is_editing() && cx.session.allows(Permission::Rollback);
     let rev = cx.session.revision();
     // Something changed since the point was chosen (or editing ended): drop it.
     if state.point.is_some_and(|p| p.rev != rev) || !editing {
@@ -150,7 +151,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut AuditState) {
             Some(false) => state.point = None,
             None => {}
         }
-    } else if cx.session.is_admin() {
+    } else if cx.session.allows(Permission::Rollback) {
         if undo_revert_bar(ui, cx, &mut state.confirm_undo) {
             let msg = match cx.session.undo_revert(cx.now) {
                 Ok(_) => "Revert undone".to_owned(),

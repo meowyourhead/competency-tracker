@@ -2,6 +2,7 @@
 //! profile and the permanent-delete confirmation. The add / edit dialog is in
 //! `staff_editor.rs`.
 
+use crate::model::Permission;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 
@@ -241,7 +242,7 @@ fn merge_modal(ctx: &egui::Context, cx: &mut Ctx, state: &mut PersonnelState) {
         return;
     };
     let pal = cx.pal;
-    let editing = cx.session.is_editing();
+    let editing = cx.session.can_edit(Permission::Purge);
     let people = [a, b];
     let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(24));
     let (mut merge, mut cancel) = (false, false);
@@ -377,7 +378,7 @@ fn batch_delete_modal(ctx: &egui::Context, cx: &mut Ctx, state: &mut PersonnelSt
     let Some(d) = &mut state.batch_delete else {
         return;
     };
-    let editing = cx.session.is_editing();
+    let editing = cx.session.can_edit(Permission::Purge);
     let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(24));
     let (mut delete, mut cancel) = (false, false);
     let n = people(d.ids.len());
@@ -515,7 +516,7 @@ fn people(n: usize) -> String {
 }
 
 fn list(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut PersonnelState) {
-    let editing = cx.session.is_editing();
+    let editing = cx.session.can_edit(Permission::Staff);
     let pal = cx.pal;
     state.refresh(cx.session, cx.today);
     let PersonnelState {
@@ -556,7 +557,7 @@ fn list(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut PersonnelState) {
     }
     let mut batch = None;
     if !selected.is_empty() {
-        batch = batch_bar(ui, pal, data, editing, tab, selected.len());
+        batch = batch_bar(ui, pal, data, cx.session, tab, selected.len());
         ui.add_space(10.0);
     }
     let mut open = None;
@@ -640,7 +641,7 @@ fn list(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut PersonnelState) {
                                 ui.label(RichText::new("\u{2014}").color(pal.muted));
                             }
                         }
-                        if let Some(a) = row_menu(ui, pal, editing, s) {
+                        if let Some(a) = row_menu(ui, pal, cx.session, s) {
                             action = Some(a);
                         }
                         ui.end_row();
@@ -715,10 +716,11 @@ fn batch_bar(
     ui: &mut egui::Ui,
     pal: &Palette,
     data: &Data,
-    editing: bool,
+    session: &Session,
     tab: StaffStatus,
     count: usize,
 ) -> Option<Batch> {
+    let editing = session.can_edit(Permission::Purge);
     let mut out = None;
     Frame::new()
         .fill(pal.accent.gamma_multiply(0.10))
@@ -743,7 +745,7 @@ fn batch_bar(
                 let mut section_menu = |ui: &mut egui::Ui, label: &str, assign: bool| {
                     let resp = ui
                         .add_enabled(
-                            editing,
+                            session.can_edit(Permission::Assign),
                             Button::new(format!("{label}  {}", icon::CARET_DOWN)),
                         )
                         .on_disabled_hover_text(disabled);
@@ -768,7 +770,7 @@ fn batch_bar(
                     section_menu(ui, "Assign section", true);
                     section_menu(ui, "Unassign section", false);
                     if ui
-                        .add_enabled(editing, Button::new("Remove"))
+                        .add_enabled(session.can_edit(Permission::Remove), Button::new("Remove"))
                         .on_disabled_hover_text(disabled)
                         .clicked()
                     {
@@ -776,7 +778,7 @@ fn batch_bar(
                     }
                 } else {
                     if ui
-                        .add_enabled(editing, Button::new("Restore"))
+                        .add_enabled(session.can_edit(Permission::Remove), Button::new("Restore"))
                         .on_disabled_hover_text(disabled)
                         .clicked()
                     {
@@ -1083,7 +1085,7 @@ fn section_chips(ui: &mut egui::Ui, pal: &Palette, secs: &[(String, Color32)], w
 }
 
 /// The "..." menu of a row. Every item needs edit mode.
-fn row_menu(ui: &mut egui::Ui, pal: &Palette, editing: bool, s: &Staff) -> Option<RowAction> {
+fn row_menu(ui: &mut egui::Ui, pal: &Palette, session: &Session, s: &Staff) -> Option<RowAction> {
     let resp = icon_button(
         ui,
         pal,
@@ -1092,32 +1094,41 @@ fn row_menu(ui: &mut egui::Ui, pal: &Palette, editing: bool, s: &Staff) -> Optio
     );
     let mut action = None;
     Popup::menu(&resp).show(|ui| {
-        let item =
-            |ui: &mut egui::Ui, label: &str| ui.add_enabled(editing, Button::new(label)).clicked();
-        if item(ui, "Edit") {
+        let editing = session.is_editing();
+        let item = |ui: &mut egui::Ui, label: &str, permission| {
+            ui.add_enabled(session.can_edit(permission), Button::new(label))
+                .clicked()
+        };
+        if ui
+            .add_enabled(
+                session.can_edit(Permission::Staff) || session.can_edit(Permission::Assign),
+                Button::new("Edit"),
+            )
+            .clicked()
+        {
             action = Some(RowAction::Edit(s.id.clone()));
         }
         let status = |st| Some(RowAction::Status(s.id.clone(), st));
         match s.status {
             StaffStatus::Active => {
-                if item(ui, "Remove") {
+                if item(ui, "Remove", Permission::Remove) {
                     action = status(StaffStatus::Removed);
                 }
             }
             // Hidden earlier (no longer offered): restore, or remove properly.
             StaffStatus::Hidden => {
-                if item(ui, "Restore") {
+                if item(ui, "Restore", Permission::Remove) {
                     action = status(StaffStatus::Active);
                 }
-                if item(ui, "Remove") {
+                if item(ui, "Remove", Permission::Remove) {
                     action = status(StaffStatus::Removed);
                 }
             }
             StaffStatus::Removed => {
-                if item(ui, "Restore") {
+                if item(ui, "Restore", Permission::Remove) {
                     action = status(StaffStatus::Active);
                 }
-                if item(ui, "Delete permanently") {
+                if item(ui, "Delete permanently", Permission::Purge) {
                     action = Some(RowAction::AskDelete(s.id.clone()));
                 }
             }
@@ -1136,7 +1147,7 @@ fn row_menu(ui: &mut egui::Ui, pal: &Palette, editing: bool, s: &Staff) -> Optio
 /// "Type {name} to confirm"; Delete unlocks only on an exact (trimmed) match.
 fn delete_modal(ctx: &egui::Context, cx: &mut Ctx, state: &mut PersonnelState) {
     let Some(d) = &mut state.delete else { return };
-    let editing = cx.session.is_editing();
+    let editing = cx.session.can_edit(Permission::Purge);
     let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(24));
     let (mut delete, mut cancel) = (false, false);
     let resp = Modal::new(egui::Id::new("staff_delete"))

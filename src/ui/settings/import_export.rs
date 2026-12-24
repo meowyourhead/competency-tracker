@@ -2,6 +2,7 @@
 //! of unconfirmed imported records (`review.rs`), and the status / history
 //! exports to `.xlsx`.
 
+use crate::model::Permission;
 use std::path::PathBuf;
 
 use egui::{Button, RichText};
@@ -26,7 +27,7 @@ enum Export {
 /// Returns true when the user asked to open the import wizard.
 pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut ImportTab) -> bool {
     let pal = cx.pal;
-    let editing = cx.session.is_editing() && cx.session.is_admin();
+    let editing = cx.session.can_edit(Permission::Import);
     let mut wizard = false;
     card(ui, pal, "Import from Excel", |ui| {
         ui.label(
@@ -47,6 +48,10 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut ImportTab) -> bool 
     card(ui, pal, "Imported records to review", |ui| {
         review::show(ui, cx, &mut st.review)
     });
+    if !cx.session.allows(Permission::Export) {
+        ui.label("Spreadsheet exports are restricted.");
+        return wizard;
+    }
     let mut export = None;
     card(ui, pal, "Export", |ui| {
         ui.label(
