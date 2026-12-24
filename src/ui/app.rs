@@ -25,8 +25,7 @@ use crate::ui::personnel::{self, PersonnelState};
 use crate::ui::sections::{self, SectionsState};
 use crate::ui::settings::{self, SettingsState};
 use crate::ui::summary::{self, SummaryState};
-use crate::ui::theme::{self, serif, Palette};
-use crate::ui::widgets::nav_button;
+use crate::ui::theme::{self, Palette};
 use crate::ui::widgets::{choice, icon_button, nav_item, presence, search_box, window_button};
 use crate::update::{relaunch, UpdateState, Updater};
 
@@ -40,12 +39,10 @@ const NARROW_W: f32 = 1000.0;
 /// The detail panel takes half the room beside the sidebar, within these.
 const DETAIL_MIN_W: f32 = 380.0;
 const DETAIL_MAX_W: f32 = 620.0;
-/// The page's side margin; the title bar's search starts at the same line.
+/// The page's side margin.
 const PAGE_MARGIN: i8 = 40;
 /// The sidebar with its labels: wide enough for the longest, and no wider.
 const SIDEBAR_W: f32 = 148.0;
-/// The widest the title bar's search gets.
-const TITLE_SEARCH_W: f32 = 260.0;
 
 /// What the user clicked in the title bar this frame.
 #[derive(Default)]
@@ -263,13 +260,6 @@ impl History {
         self.current = Some(p);
     }
 
-    fn can(&self, s: Step) -> bool {
-        match s {
-            Step::Back => !self.back.is_empty(),
-            Step::Forward => !self.forward.is_empty(),
-        }
-    }
-
     /// Moves one step from `here`; returns the place to show.
     fn step(&mut self, s: Step, here: &Place) -> Option<Place> {
         let (from, to) = match s {
@@ -346,8 +336,6 @@ pub struct TrackerApp {
     search: String,
     open_detail: Option<(Id, Id)>,
     history: History,
-    /// Back or Forward was clicked this frame.
-    step: Option<Step>,
     /// The close was cleared (saved, or the user chose to quit anyway).
     allow_close: bool,
     animate: bool,
@@ -407,7 +395,6 @@ impl TrackerApp {
             search: String::new(),
             open_detail: None,
             history: History::default(),
-            step: None,
             allow_close: false,
             animate: false,
             opening: None,
@@ -666,9 +653,6 @@ impl TrackerApp {
             self.history.settle(place);
         } else {
             self.history.visit(place);
-        }
-        if self.step.is_some() {
-            ctx.request_repaint();
         }
         if self.prefs.display_scale != scale_before {
             // Takes effect from the next frame, laid out afresh at the new size.
@@ -967,10 +951,10 @@ impl TrackerApp {
             .filter(|(s, t)| data.staff(s).is_some() && data.test(t).is_some());
     }
 
-    /// Back or Forward: the buttons, Alt+Left / Alt+Right, or the mouse's
+    /// Back or Forward: Alt+Left / Alt+Right, or the mouse's
     /// side buttons. Not while a dialog is open.
     fn take_step(&mut self, ctx: &egui::Context) {
-        let mut step = self.step.take();
+        let mut step = None;
         let dialog = self.modal.is_some() || ctx.memory(|m| m.top_modal_layer().is_some());
         if dialog {
             return;
@@ -992,9 +976,6 @@ impl TrackerApp {
         }
     }
 
-    /// The draggable strip at the top (double-click maximises): back, forward
-    /// and the app's name on the left, the search in the middle, and the
-    /// presence capsule, theme switch and window buttons on the right.
     fn title_bar(
         &mut self,
         ui: &mut egui::Ui,
@@ -1010,75 +991,91 @@ impl TrackerApp {
         let (clicks, controls_left) =
             title_bar_controls(ui, pal, &user, editing, can_toggle, self.prefs.theme);
 
-        // Back and forward, then the app's name, lined up with the page below.
-        let left = rect.left() + PAGE_MARGIN as f32 - 8.0;
-        let nav = egui::Rect::from_min_max(
-            egui::pos2(left, rect.top()),
-            egui::pos2(left + 68.0, rect.bottom()),
-        );
-        let builder = egui::UiBuilder::new()
-            .max_rect(nav)
-            .layout(Layout::left_to_right(Align::Center));
-        ui.scope_builder(builder, |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for (dir, glyph, label) in [
-                (Step::Back, icon::ARROW_LEFT, "Back"),
-                (Step::Forward, icon::ARROW_RIGHT, "Forward"),
-            ] {
-                let on = self.history.can(dir);
-                let tip = if dir == Step::Back {
-                    "Back (Alt+Left)"
+        let right = controls_left - 6.;
+        let room = (right - rect.left() - 12.).max(0.);
+        let width = (room * 0.36).clamp(110., 250.).min(room);
+        let search_left = right - width;
+        if width > 28. {
+            let bounds = egui::Rect::from_min_max(
+                egui::pos2(search_left, rect.top()),
+                egui::pos2(right, rect.bottom()),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(bounds)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    self.search_field(ui, width - 20., focus_search);
+                },
+            );
+        }
+        if matches!(self.page, Page::Summary | Page::Sections) {
+            let area = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + 12., rect.top() + 7.),
+                egui::pos2(search_left - 10., rect.bottom()),
+            );
+            let data = self.session.data();
+            let list: Vec<_> = data
+                .sections_sorted()
+                .into_iter()
+                .filter(|s| !s.retired)
+                .collect();
+            if area.width() > 30. && !list.is_empty() {
+                let summary = self.page == Page::Summary;
+                let current = if summary {
+                    self.summary.filter.section.as_deref()
+                } else if self.sections.all {
+                    None
                 } else {
-                    "Forward (Alt+Right)"
+                    Some(
+                        self.sections
+                            .section
+                            .as_deref()
+                            .filter(|id| list.iter().any(|s| s.id == *id))
+                            .unwrap_or(&list[0].id),
+                    )
                 };
-                if nav_button(ui, pal, glyph, label, tip, on).clicked() {
-                    self.step = Some(dir);
+                let mut edit = None;
+                let mut picked = None;
+                ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                    ui.set_clip_rect(ui.clip_rect().intersect(area));
+                    ui.style_mut().always_scroll_the_only_direction = true;
+                    ScrollArea::horizontal()
+                        .min_scrolled_width(0.)
+                        .id_salt("title_sections")
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                picked = sections::section_pills(
+                                    ui,
+                                    pal,
+                                    data,
+                                    &list,
+                                    current,
+                                    !summary
+                                        && self
+                                            .session
+                                            .can_edit(crate::model::Permission::Sections),
+                                    &mut edit,
+                                );
+                            });
+                        });
+                });
+                if let Some(id) = edit {
+                    self.sections.edit_section(data, id);
+                }
+                if let Some(selection) = picked {
+                    if summary {
+                        self.summary.filter.section = selection;
+                    } else {
+                        self.sections.all = selection.is_none();
+                        self.sections.section = selection;
+                        self.sections.test = None;
+                        self.sections.sort_by_test = None;
+                        self.open_detail = None;
+                    }
                 }
             }
-        });
-        let mut free_from = nav.right();
-
-        // The search sits at the window's centre, or as near as the rest
-        // allows, shrinking (and then going) when there's little room.
-        let name_w = ui
-            .painter()
-            .layout_no_wrap(
-                "Competency Tracker".to_owned(),
-                egui::FontId::new(17.0, serif()),
-                pal.text,
-            )
-            .size();
-        // The name gives way to the search when there's no room for both.
-        let name_at = free_from + 12.0;
-        if controls_left - 16.0 - (name_at + name_w.x + 20.0) >= 120.0 {
-            let at = egui::Rect::from_min_size(
-                egui::pos2(name_at, rect.center().y - name_w.y / 2.0),
-                name_w,
-            );
-            let name = RichText::new("Competency Tracker")
-                .family(serif())
-                .size(17.0)
-                .color(pal.text);
-            // Hover-only, so the strip under it still drags the window.
-            ui.put(at, egui::Label::new(name).selectable(false));
-            free_from = at.right();
-        }
-        let lo = free_from + 20.0;
-        let search_w = (controls_left - 16.0 - lo).min(TITLE_SEARCH_W);
-        if search_w >= 120.0 {
-            let centre = ui.ctx().input(|i| i.viewport_rect()).center().x;
-            let x = (centre - search_w / 2.0).clamp(lo, controls_left - 16.0 - search_w);
-            let area = egui::Rect::from_min_max(
-                egui::pos2(x, rect.top()),
-                egui::pos2(x + search_w, rect.bottom()),
-            );
-            let builder = egui::UiBuilder::new()
-                .max_rect(area)
-                .layout(Layout::left_to_right(Align::Center));
-            // The field's own margins (10 each side) come out of its width.
-            ui.scope_builder(builder, |ui| {
-                self.search_field(ui, search_w - 20.0, focus_search)
-            });
         }
         clicks
     }
@@ -1105,6 +1102,7 @@ impl TrackerApp {
                     "Collapse sidebar"
                 };
                 if icon_button(ui, pal, icon::SIDEBAR_SIMPLE, label).clicked() {
+                    self.search.clear();
                     self.set_sidebar_collapsed(!compact);
                 }
             });
@@ -1121,6 +1119,7 @@ impl TrackerApp {
             )
             .clicked()
             {
+                self.search.clear();
                 self.page = page;
             }
         }
@@ -1131,8 +1130,11 @@ impl TrackerApp {
         if focus {
             resp.request_focus();
         }
-        if ui.input(|i| i.key_pressed(Key::Escape)) {
+        let outside = !focus && resp.clicked_elsewhere();
+        if ui.input(|i| i.key_pressed(Key::Escape)) || (outside && self.search.trim().is_empty()) {
+            resp.surrender_focus();
             self.search.clear();
+            return;
         }
         let q = self.search.trim().to_owned();
         if q.is_empty() {
@@ -1162,8 +1164,11 @@ impl TrackerApp {
             });
         if let Some(hit) = picked {
             self.navigate(hit);
-            self.search.clear();
+        } else if !outside {
+            return;
         }
+        resp.surrender_focus();
+        self.search.clear();
     }
 }
 

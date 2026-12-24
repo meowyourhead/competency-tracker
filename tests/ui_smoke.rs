@@ -42,7 +42,7 @@ fn shows_sidebar_nav() {
     for label in ["Summary", "Sections", "Personnel", "History", "Settings"] {
         h.get_by_role_and_label(egui::accesskit::Role::Button, label);
     }
-    assert!(h.query_by_label("Competency Tracker").is_some());
+    assert!(h.query_by_label("Competency Tracker").is_none());
 }
 
 #[test]
@@ -324,9 +324,13 @@ fn summary_tokens_filter_and_section_rows_navigate() {
     h.get_by_label("Chemistry 50% current").click();
     h.run();
     button(&h, "All");
-    button(&h, "Edit sections and tests").click();
+    button(&h, "Chemistry").click_secondary();
     h.run();
-    button(&h, "Back to section");
+    button(&h, "Edit section").click();
+    h.run();
+    h.get_by_label("Edit section");
+    button(&h, "Cancel").click();
+    h.run();
     button(&h, "Chemistry");
 }
 
@@ -726,7 +730,7 @@ fn back_and_forward_retrace_the_pages() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = seeded(&dir, 365);
     let back = |h: &mut Harness<'static, TrackerApp>| {
-        button(h, "Back").click();
+        h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowLeft);
         h.run();
     };
     // Nowhere to go yet.
@@ -744,7 +748,7 @@ fn back_and_forward_retrace_the_pages() {
     h.get_by_label("Agnes \u{b7} Cobas");
     back(&mut h);
     h.get_by_label("Staff 2");
-    button(&h, "Forward").click();
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowRight);
     h.run();
     h.get_by_label("Agnes \u{b7} Cobas");
     // The keyboard does the same.
@@ -763,19 +767,35 @@ fn back_and_forward_retrace_the_pages() {
     // Going somewhere new drops what was ahead.
     button(&h, "Personnel").click();
     h.run();
-    button(&h, "Forward").click();
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowRight);
     h.run();
     assert!(h.query_by_label("No test systems").is_none());
     assert!(h.query_by_label("Close panel").is_none());
 }
 
 #[test]
-fn search_is_centred_and_the_name_is_on_the_left() {
+fn title_search_preserves_compact_mode() {
     let dir = tempfile::tempdir().unwrap();
-    let h = seeded(&dir, 30);
-    let name = h.get_by_label("Competency Tracker").rect();
-    let forward = button(&h, "Forward").rect();
-    assert!(forward.right() <= name.left() && name.right() < 640.0);
+    let mut h = seeded(&dir, 30);
+    assert!(!has_button(&h, "Back") && !has_button(&h, "Forward"));
+    assert!(button(&h, "All").rect().top() < 44.);
+    button(&h, "Collapse sidebar").click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    h.run();
+    h.event(egui::Event::Text("zzzzzz".into()));
+    h.run();
+    h.get_by_label("No matches");
+    let search = h
+        .query_all_by_value("zzzzzz")
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput)
+        .unwrap()
+        .rect();
+    assert!(search.bottom() <= 44.);
+    assert!(search.right() <= button(&h, "Stop editing").rect().left());
+    h.key_press(egui::Key::Escape);
+    h.run();
+    button(&h, "Expand sidebar");
 }
 
 #[test]
@@ -1634,7 +1654,11 @@ fn admin_can_save_selective_permissions_without_restricting_admins() {
         assert!(button(&h, label).accesskit_node().is_disabled());
     }
     assert!(!has_button(&h, "Refresh due date"));
-    assert!(!has_button(&h, "Edit sections and tests"));
+    button(&h, "Cobas").click_secondary();
+    h.run();
+    assert!(!has_button(&h, "Edit test & manage personnel"));
+    assert!(!has_button(&h, "Manage personnel"));
+    assert!(!has_button(&h, "Edit test"));
     button(&h, "Stop editing").click();
     h.run();
     drop(h);
@@ -1686,7 +1710,9 @@ fn standard_user_needs_password_to_change_shared_settings() {
     h.get_by_label("Admin password");
     button(&h, "Sections").click();
     h.run();
-    assert!(!has_button(&h, "Edit sections and tests"));
+    button(&h, "Chemistry").click_secondary();
+    h.run();
+    assert!(!has_button(&h, "Edit section"));
 }
 
 #[test]
@@ -2331,4 +2357,66 @@ fn summary_search<'a>(h: &'a Harness<'static, TrackerApp>) -> egui_kittest::Node
     h.query_all_by_role(egui::accesskit::Role::TextInput)
         .last()
         .expect("search box")
+}
+
+#[test]
+fn sections_unassign_preserves_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    button(&h, "Sections").click();
+    h.run();
+    button(&h, "Cobas").click_secondary();
+    h.run();
+    button(&h, "Edit test & manage personnel").click();
+    h.run();
+    h.get_by_label("Unassign").click();
+    h.run();
+    h.get_by_label("Assignment changes: 1");
+    button(&h, "Save changes").click();
+    h.run();
+    let d = h.state().session().data();
+    assert!(!d
+        .staff("p-agnes")
+        .unwrap()
+        .assignments
+        .contains_key("t-cobas"));
+    assert_eq!(d.records.len(), 2);
+}
+
+#[test]
+fn title_filters_scroll_with_vertical_wheel() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir, 1);
+    s.mutate(now_ts(), |d, _| {
+        for (index, section) in d.sections.iter_mut().enumerate() {
+            section.name = format!("Very long laboratory section number {index}");
+        }
+    })
+    .unwrap();
+    let mut h = harness(admin_app(s));
+    h.run();
+    let first = button(&h, "All").rect();
+    h.event(egui::Event::PointerMoved(first.center()));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0., -180.),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    });
+    h.run_steps(10);
+    assert!(h
+        .query_by_role_and_label(egui::accesskit::Role::Button, "All")
+        .is_none_or(|n| n.rect().left() < first.left()));
+}
+
+#[test]
+fn sections_wrap_long_headers_even_when_sorted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _) = seeded_long(&dir);
+    button(&h, "Sections").click();
+    h.run();
+    assert!(button(&h, LONG_TEST).rect().height() > 44.);
+    button(&h, LONG_TEST).click();
+    h.run();
+    assert!(button(&h, LONG_TEST).rect().height() > 44.);
 }

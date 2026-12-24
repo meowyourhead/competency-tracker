@@ -99,7 +99,7 @@ impl RowSort {
 
 #[derive(Default)]
 pub(crate) struct SectionsState {
-    editor: Option<crate::ui::settings::SectionEditor>,
+    editor: Option<Editor>,
     /// Every section at once, one grid per section.
     pub all: bool,
     /// Section shown; `None` (or a retired one) falls back to the first.
@@ -123,6 +123,7 @@ pub(crate) struct SectionsState {
 
 /// One section's run of columns in the combined grid.
 struct Group {
+    id: Id,
     name: String,
     color: Color32,
     /// Its first column in the combined grid, and how many it has.
@@ -189,12 +190,241 @@ struct Grid {
 
 /// What the user did in the grid this frame.
 enum GridAction {
+    EditSection(Id),
+    EditTest(Id),
     Open(Id, Id),
     Assign(Id, Id),
     Sort(Id),
 }
 
+struct Editor {
+    id: Id,
+    name: String,
+    color: Option<[u8; 3]>,
+    rule: Option<Id>,
+    search: String,
+    changes: BTreeMap<Id, Option<AssignState>>,
+}
+
+impl Editor {
+    fn section(data: &Data, id: Id) -> Option<Self> {
+        let s = data.section(&id)?;
+        let [r, g, b, _] = crate::ui::widgets::section_color(data, &id)
+            .unwrap_or(Color32::GRAY)
+            .to_array();
+        Some(Editor {
+            id,
+            name: s.name.clone(),
+            color: Some([r, g, b]),
+            rule: None,
+            search: String::new(),
+            changes: BTreeMap::new(),
+        })
+    }
+
+    fn test(data: &Data, id: Id) -> Option<Self> {
+        let (_, test) = data.test(&id)?;
+        Some(Self {
+            id,
+            name: test.name.clone(),
+            rule: test.rule_id.clone(),
+            color: None,
+            search: String::new(),
+            changes: BTreeMap::new(),
+        })
+    }
+
+    fn show(&mut self, ctx: &egui::Context, cx: &mut Ctx) -> bool {
+        let data = cx.session.data();
+        let manage = cx.session.can_edit(Permission::Sections);
+        let assign = cx.session.can_edit(Permission::Assign);
+        let section = self.color.is_some();
+        if !manage && (section || !assign) {
+            return true;
+        }
+        let (original, old_rule) = if section {
+            let Some(sec) = data.section(&self.id) else {
+                return true;
+            };
+            (sec.name.clone(), None)
+        } else {
+            let Some((_, t)) = data.test(&self.id) else {
+                return true;
+            };
+            (t.name.clone(), t.rule_id.clone())
+        };
+        let mut save = false;
+        let mut cancel = false;
+        let response = egui::Modal::new(egui::Id::new("section_edit")).show(ctx, |ui| {
+            ui.set_width(460.);
+            ui.heading(if section {
+                "Edit section"
+            } else {
+                "Edit test system"
+            });
+            ui.add_space(8.);
+            if manage {
+                ui.label("Name");
+                ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY));
+                if let Some(color) = &mut self.color {
+                    ui.horizontal(|ui| {
+                        ui.label("Section colour");
+                        ui.color_edit_button_srgb(color);
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label("Schedule");
+                        let label = data
+                            .rules
+                            .iter()
+                            .find(|r| Some(&r.id) == self.rule.as_ref())
+                            .map_or("Global", |r| r.name.as_str());
+                        egui::ComboBox::from_id_salt("test_rule")
+                            .selected_text(label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.rule, None, "Global");
+                                for rule in &data.rules {
+                                    if rule.id != data.default_rule_id {
+                                        ui.selectable_value(
+                                            &mut self.rule,
+                                            Some(rule.id.clone()),
+                                            &rule.name,
+                                        );
+                                    }
+                                }
+                            });
+                    });
+                }
+            } else {
+                ui.strong(&original);
+            }
+            if !section && assign {
+                ui.separator();
+                ui.strong("Personnel");
+                ui.label("Unassigning keeps completed records.");
+                search_box(
+                    ui,
+                    &mut self.search,
+                    "Find personnel",
+                    ui.available_width() - 20.,
+                );
+                let q = self.search.trim().to_lowercase();
+                let mut people: Vec<_> = data
+                    .staff
+                    .iter()
+                    .filter(|p| {
+                        p.status == crate::model::StaffStatus::Active
+                            && p.name.to_lowercase().contains(&q)
+                    })
+                    .collect();
+                people.sort_by_key(|p| {
+                    (!p.assignments.contains_key(&self.id), p.name.to_lowercase())
+                });
+                ScrollArea::vertical()
+                    .max_height((ctx.viewport_rect().height() * 0.4).min(320.))
+                    .show(ui, |ui| {
+                        if people.is_empty() {
+                            ui.weak("No matching personnel");
+                        }
+                        for p in people {
+                            let old = p.assignments.get(&self.id).map(|a| a.state);
+                            let mut choice = self.changes.get(&p.id).copied().unwrap_or(old);
+                            ui.push_id(&p.id, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(&p.name);
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            ui.selectable_value(
+                                                &mut choice,
+                                                None,
+                                                if old.is_some() {
+                                                    "Unassign"
+                                                } else {
+                                                    "Unassigned"
+                                                },
+                                            );
+                                            ui.selectable_value(
+                                                &mut choice,
+                                                Some(AssignState::Na),
+                                                "N/A",
+                                            );
+                                            ui.selectable_value(
+                                                &mut choice,
+                                                Some(AssignState::Assigned),
+                                                "Assigned",
+                                            );
+                                        },
+                                    );
+                                })
+                            });
+                            if choice == old {
+                                self.changes.remove(&p.id);
+                            } else {
+                                self.changes.insert(p.id.clone(), choice);
+                            }
+                        }
+                    });
+                ui.label(format!("Assignment changes: {}", self.changes.len()));
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                save = ui
+                    .add_enabled(!self.name.trim().is_empty(), Button::new("Save changes"))
+                    .clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if !save {
+            return cancel || response.should_close();
+        }
+        let id = &self.id;
+        let result = cx
+            .session
+            .mutate(cx.now, |d, a| -> Result<(), ops::OpError> {
+                if manage && self.name.trim() != original {
+                    if section {
+                        ops::rename_section(d, a, id, &self.name)?;
+                    } else {
+                        ops::rename_test(d, a, id, &self.name)?;
+                    }
+                }
+                if let Some([r, g, b]) = self.color {
+                    let color = u32::from_be_bytes([0, r, g, b]);
+                    if crate::ui::widgets::section_color(d, id) != Some(rgb(color)) {
+                        ops::set_section_color(d, a, id, Some(color))?;
+                    }
+                } else {
+                    if manage && old_rule != self.rule {
+                        ops::set_test_rule(d, a, id, self.rule.clone())?;
+                    }
+                    if assign {
+                        for (staff, choice) in &self.changes {
+                            ops::set_assignment(d, a, staff, id, *choice)?;
+                        }
+                    }
+                }
+                Ok(())
+            });
+        match result {
+            Some(Ok(())) => {
+                cx.toasts.push(Toast::new("Changes saved"));
+                true
+            }
+            Some(Err(e)) => {
+                cx.toasts.push(Toast::new(format!("Could not save: {e}")));
+                false
+            }
+            None => true,
+        }
+    }
+}
+
 impl SectionsState {
+    pub(crate) fn edit_section(&mut self, data: &Data, id: Id) {
+        self.editor = Editor::section(data, id);
+    }
+
     /// Shows everyone in the section again.
     pub(crate) fn clear_filters(&mut self) {
         self.editor = None;
@@ -235,6 +465,7 @@ fn combine(data: &Data, sections: &[&Section], grids: &HashMap<Id, Grid>) -> Com
         }
         let position = all.iter().position(|x| x.id == s.id).unwrap_or(0);
         groups.push(Group {
+            id: s.id.clone(),
             name: s.name.clone(),
             color: rgb(s.color_rgb(position)),
             start: columns.len(),
@@ -505,8 +736,15 @@ const NEXT_DUE: &str = "Next due";
 const MAX_STAGES: u32 = 60;
 
 /// Applies what the user did in a grid.
-fn apply_action(cx: &mut Ctx, sort_by_test: &mut Option<Id>, action: Option<GridAction>) {
+fn apply_action(
+    cx: &mut Ctx,
+    editor: &mut Option<Editor>,
+    sort_by_test: &mut Option<Id>,
+    action: Option<GridAction>,
+) {
     match action {
+        Some(GridAction::EditSection(id)) => *editor = Editor::section(cx.session.data(), id),
+        Some(GridAction::EditTest(id)) => *editor = Editor::test(cx.session.data(), id),
         Some(GridAction::Open(s, t)) => *cx.open_detail = Some((s, t)),
         Some(GridAction::Sort(t)) => {
             *sort_by_test = if sort_by_test.as_ref() == Some(&t) {
@@ -535,17 +773,10 @@ fn apply_action(cx: &mut Ctx, sort_by_test: &mut Option<Id>, action: Option<Grid
 
 pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
     let pal = cx.pal;
-    if cx.session.can_edit(Permission::Sections) {
-        if let Some(editor) = &mut state.editor {
-            if ui.button("Back to section").clicked() {
-                state.editor = None;
-            } else {
-                crate::ui::settings::edit_sections(ui, cx, editor);
-            }
-            return;
+    if let Some(editor) = &mut state.editor {
+        if editor.show(ui.ctx(), cx) {
+            state.editor = None;
         }
-    } else {
-        state.editor = None;
     }
     let session: &Session = cx.session;
     let data = session.data();
@@ -559,93 +790,63 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
         return;
     };
     let find = |id: Option<&str>| id.and_then(|id| sections.iter().copied().find(|s| s.id == id));
-    let mut section = find(state.section.as_deref()).unwrap_or(first);
+    let section = find(state.section.as_deref()).unwrap_or(first);
     let current = if state.all {
         None
     } else {
         Some(section.id.as_str())
     };
     state.refresh(session, cx.today, &sections);
-    let picked = ui
-        .horizontal_wrapped(|ui| {
-            let picked = section_pills(ui, pal, data, &sections, current, "All");
-            let scope = picked.as_ref().map_or(current, |id| id.as_deref());
-            let cache = state.cache.as_ref().expect("refreshed above");
-            let grid = scope.map_or(&cache.3.grid, |id| &cache.2[id]);
-            let mut staff: Vec<_> = grid
-                .rows
-                .iter()
-                .filter(|r| r.cells.iter().any(|c| matches!(c, CellView::Due { .. })))
-                .map(|r| (r.id.clone(), r.name.clone()))
-                .collect();
-            staff.sort_by_key(|(_, name)| name.to_lowercase());
-            if state
-                .staff
-                .as_ref()
-                .is_some_and(|id| !staff.iter().any(|(key, _)| key == id))
-            {
-                state.staff = None;
-            }
-            ui.add_space(6.0);
-            chip_select(ui, "Staff member", &mut state.staff, &staff);
-            let statuses = [
-                (StatusFilter::Overdue, Health::Overdue.label().to_owned()),
-                (StatusFilter::DueSoon, Health::DueSoon.label().to_owned()),
-                (StatusFilter::NotStarted, Health::NotDone.label().to_owned()),
-                (StatusFilter::OnTrack, Health::UpToDate.label().to_owned()),
-                (StatusFilter::Delayed, "Delayed".to_owned()),
-            ];
-            let mut chosen = (state.status != StatusFilter::All).then_some(state.status);
-            if chip_select(ui, "Status", &mut chosen, &statuses) {
-                state.status = chosen.unwrap_or_default();
-            }
-            if (state.staff.is_some()
-                || state.status != StatusFilter::All
-                || state.test.is_some()
-                || state.title.is_some()
-                || !state.text.is_empty())
-                && ui
-                    .add(Button::new(RichText::new("Clear filters").color(pal.muted)).frame(false))
-                    .clicked()
-            {
-                state.clear_filters();
-            }
-            picked
-        })
-        .inner;
-    if let Some(picked) = picked {
-        match picked {
-            None => state.all = true,
-            Some(id) => {
-                state.all = false;
-                section = find(Some(&id)).unwrap_or(section);
-            }
+    ui.horizontal_wrapped(|ui| {
+        let scope = current;
+        let cache = state.cache.as_ref().expect("refreshed above");
+        let grid = scope.map_or(&cache.3.grid, |id| &cache.2[id]);
+        let mut staff: Vec<_> = grid
+            .rows
+            .iter()
+            .filter(|r| r.cells.iter().any(|c| matches!(c, CellView::Due { .. })))
+            .map(|r| (r.id.clone(), r.name.clone()))
+            .collect();
+        staff.sort_by_key(|(_, name)| name.to_lowercase());
+        if state
+            .staff
+            .as_ref()
+            .is_some_and(|id| !staff.iter().any(|(key, _)| key == id))
+        {
+            state.staff = None;
         }
-        state.test = None;
-        state.sort_by_test = None;
-    }
+        ui.add_space(6.0);
+        chip_select(ui, "Staff member", &mut state.staff, &staff);
+        let statuses = [
+            (StatusFilter::Overdue, Health::Overdue.label().to_owned()),
+            (StatusFilter::DueSoon, Health::DueSoon.label().to_owned()),
+            (StatusFilter::NotStarted, Health::NotDone.label().to_owned()),
+            (StatusFilter::OnTrack, Health::UpToDate.label().to_owned()),
+            (StatusFilter::Delayed, "Delayed".to_owned()),
+        ];
+        let mut chosen = (state.status != StatusFilter::All).then_some(state.status);
+        if chip_select(ui, "Status", &mut chosen, &statuses) {
+            state.status = chosen.unwrap_or_default();
+        }
+        if (state.staff.is_some()
+            || state.status != StatusFilter::All
+            || state.test.is_some()
+            || state.title.is_some()
+            || !state.text.is_empty())
+            && ui
+                .add(Button::new(RichText::new("Clear filters").color(pal.muted)).frame(false))
+                .clicked()
+        {
+            state.clear_filters();
+        }
+    });
     if state.section.as_deref() != Some(section.id.as_str()) {
         state.section = Some(section.id.clone());
     }
     ui.add_space(6.0);
-    if session.can_edit(Permission::Sections)
-        && ui
-            .add_enabled(session.is_editing(), Button::new("Edit sections and tests"))
-            .clicked()
-    {
-        state.editor = Some(crate::ui::settings::section_editor(&section.id));
-        return;
-    }
     if state.all {
-        let action = show_all(
-            ui,
-            pal,
-            data,
-            session.can_edit(Permission::Assign),
-            &sections,
-            state,
-        );
-        apply_action(cx, &mut state.sort_by_test, action);
+        let action = show_all(ui, pal, data, session, &sections, state);
+        apply_action(cx, &mut state.editor, &mut state.sort_by_test, action);
         return;
     }
     let SectionsState {
@@ -680,6 +881,14 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
         return;
     }
     if grid.rows.is_empty() {
+        if session.can_edit(Permission::Sections) || session.can_edit(Permission::Assign) {
+            for (id, name) in &grid.columns {
+                let response = ui.add(egui::Label::new(name).sense(Sense::click()));
+                if test_menu(&response, session) {
+                    state.editor = Editor::test(data, id.clone());
+                }
+            }
+        }
         empty_state(
             ui,
             "No staff assigned",
@@ -709,7 +918,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
     let action = draw_grid(
         ui,
         pal,
-        session.can_edit(Permission::Assign),
+        session,
         grid,
         &cols,
         &rows,
@@ -718,7 +927,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
         &[],
         *view,
     );
-    apply_action(cx, sort_by_test, action);
+    apply_action(cx, &mut state.editor, sort_by_test, action);
 }
 
 /// Every section at once, as one table: each section's test systems side by
@@ -728,7 +937,7 @@ fn show_all(
     ui: &mut egui::Ui,
     pal: &Palette,
     data: &Data,
-    editing: bool,
+    session: &Session,
     sections: &[&Section],
     state: &mut SectionsState,
 ) -> Option<GridAction> {
@@ -773,6 +982,14 @@ fn show_all(
         return None;
     }
     if grid.rows.is_empty() {
+        if session.can_edit(Permission::Sections) || session.can_edit(Permission::Assign) {
+            for (id, name) in &grid.columns {
+                let response = ui.add(egui::Label::new(name).sense(Sense::click()));
+                if test_menu(&response, session) {
+                    state.editor = Editor::test(data, id.clone());
+                }
+            }
+        }
         empty_state(
             ui,
             "No staff assigned",
@@ -798,7 +1015,7 @@ fn show_all(
     draw_grid(
         ui,
         pal,
-        editing,
+        session,
         grid,
         &cols,
         &rows,
@@ -809,13 +1026,39 @@ fn show_all(
     )
 }
 
+fn edit_menu(resp: &egui::Response, label: &str) -> bool {
+    let mut edit = false;
+    resp.context_menu(|ui| {
+        if ui.button(label).clicked() {
+            edit = true;
+            ui.close();
+        }
+    });
+    edit
+}
+
+fn test_menu(resp: &egui::Response, session: &Session) -> bool {
+    let label = match (
+        session.can_edit(Permission::Sections),
+        session.can_edit(Permission::Assign),
+    ) {
+        (true, true) => "Edit test & manage personnel",
+        (true, false) => "Edit test",
+        (false, true) => "Manage personnel",
+        _ => return false,
+    };
+    resp.clone().on_hover_text(format!("Right-click: {label}"));
+    edit_menu(resp, label)
+}
+
 pub(crate) fn section_pills(
     ui: &mut egui::Ui,
     pal: &Palette,
     data: &Data,
     sections: &[&Section],
     current: Option<&str>,
-    all: &str,
+    editable: bool,
+    edit: &mut Option<Id>,
 ) -> Option<Option<Id>> {
     use crate::ui::widgets::section_color;
     let mut pick = None;
@@ -827,7 +1070,7 @@ pub(crate) fn section_pills(
         let color = id
             .and_then(|id| section_color(data, id))
             .unwrap_or(pal.muted);
-        let name = section.map_or(all, |s| s.name.as_str());
+        let name = section.map_or("All", |s| s.name.as_str());
         let fill = color.gamma_multiply(if active { 0.29 } else { 0.11 });
         let button = Button::new(RichText::new(name).color(pal.text).family(medium()))
             .corner_radius(14)
@@ -841,8 +1084,15 @@ pub(crate) fn section_pills(
                     color.gamma_multiply(0.48)
                 },
             ));
-        if ui.add(button).clicked() && !active {
+        let resp = ui.add(button);
+        if resp.clicked() && !active {
             pick = Some(id.map(str::to_owned));
+        }
+        if let Some(id) = id.filter(|_| editable) {
+            resp.clone().on_hover_text("Right-click to edit section");
+            if edit_menu(&resp, "Edit section") {
+                *edit = Some(id.to_owned());
+            }
         }
     }
 
@@ -988,7 +1238,7 @@ impl Layout2 {
 fn draw_grid(
     ui: &mut egui::Ui,
     pal: &Palette,
-    editing: bool,
+    session: &Session,
     grid: &Grid,
     cols: &[usize],
     rows: &[usize],
@@ -1000,8 +1250,26 @@ fn draw_grid(
 ) -> Option<GridAction> {
     let mut action = None;
     let lay = Layout2::new(view, grid, cols, rows);
-    let band = if groups.is_empty() { 0.0 } else { BAND_H };
-    let head_h = HEAD_H + band;
+    let mut band = if groups.is_empty() { 0.0 } else { BAND_H };
+    // Measure the same wrapped text we paint so all columns share a baseline
+    // and the frozen header leaves room for the longest test name.
+    let mut test_h = HEAD_H;
+    let headings: Vec<_> = cols
+        .iter()
+        .map(|&c| {
+            let sorted = sort_col == Some(c);
+            let mut job = LayoutJob::simple(
+                grid.columns[c].1.clone(),
+                FontId::new(12.0, medium()),
+                if sorted { pal.accent } else { pal.text },
+                COL_W - if sorted { 29. } else { 12. },
+            );
+            job.halign = Align::Center;
+            let galley = ui.painter().layout_job(job);
+            test_h = test_h.max(galley.size().y + 12.);
+            galley
+        })
+        .collect();
     // Runs of visible columns per group: (group, first visible j, end j).
     let mut runs: Vec<(&Group, usize, usize)> = Vec::new();
     for (j, &c) in cols.iter().enumerate() {
@@ -1016,6 +1284,21 @@ fn draw_grid(
             _ => runs.push((g, j, j + 1)),
         }
     }
+
+    let band_labels: Vec<_> = runs
+        .iter()
+        .map(|(group, first, end)| {
+            let label = ui.painter().layout(
+                group.name.clone(),
+                FontId::new(12.5, medium()),
+                pal.text,
+                (end - first) as f32 * COL_W - 34.,
+            );
+            band = band.max(label.size().y + 10.);
+            label
+        })
+        .collect();
+    let head_h = test_h + band;
 
     // Size the frame to the content (1 px border each side), capped by the
     // space left on the page.
@@ -1115,7 +1398,16 @@ fn draw_grid(
                 let rect = Rect::from_min_size(min, Vec2::new(COL_W, row_h));
                 let test = &grid.columns[c];
                 let lines = lay.lines.get(i).map(Vec::as_slice);
-                let hit = cell(ui, pal, editing, rect, row, test, &row.cells[c], lines);
+                let hit = cell(
+                    ui,
+                    pal,
+                    session.can_edit(Permission::Assign),
+                    rect,
+                    row,
+                    test,
+                    &row.cells[c],
+                    lines,
+                );
                 if hit.is_some() {
                     action = hit;
                 }
@@ -1157,9 +1449,8 @@ fn draw_grid(
                 Stroke::new(1.5, g.color.gamma_multiply(0.55)),
             );
         }
-        let galley =
-            ui.painter()
-                .layout_no_wrap(g.name.clone(), FontId::new(12.5, medium()), pal.text);
+        let galley = band_labels[k].clone();
+        let pill_h = galley.size().y + 4.;
         // The name in a pill of the section's colour.
         let pad = 9.0;
         let need = galley.size().x + 2.0 * pad;
@@ -1168,7 +1459,7 @@ fn draw_grid(
         let mid = rect.top() + 3.0 + (band - 3.0) / 2.0;
         let clip = hp.with_clip_rect(rect.intersect(header));
         clip.rect_filled(
-            Rect::from_min_size(egui::pos2(left, mid - 9.5), Vec2::new(need, 19.0)),
+            Rect::from_min_size(egui::pos2(left, mid - pill_h / 2.), Vec2::new(need, pill_h)),
             255,
             g.color.gamma_multiply(SECTION_TINT),
         );
@@ -1185,9 +1476,12 @@ fn draw_grid(
         };
         let resp = ui.interact(
             rect.intersect(header),
-            ui.id().with(("grid_band", section_id, &g.name)),
-            Sense::hover(),
+            ui.id().with(("grid_band", section_id, &g.id)),
+            Sense::click(),
         );
+        if session.can_edit(Permission::Sections) && edit_menu(&resp, "Edit section") {
+            action = Some(GridAction::EditSection(g.id.clone()));
+        }
         resp.on_hover_text(format!("{}: {count}", g.name));
     }
     for (j, &c) in cols.iter().enumerate() {
@@ -1196,7 +1490,7 @@ fn draw_grid(
                 header.left() + j as f32 * COL_W - offset.x,
                 header.top() + band,
             ),
-            Vec2::new(COL_W, HEAD_H),
+            Vec2::new(COL_W, test_h),
         );
         let (id, name) = &grid.columns[c];
         let hit = rect.intersect(header);
@@ -1212,26 +1506,22 @@ fn draw_grid(
         let resp = resp
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text(format!("{name}\nClick to sort by due date"));
+        if test_menu(&resp, session) {
+            action = Some(GridAction::EditTest(id.clone()));
+        }
         if resp.hovered() {
             hp.rect_filled(rect.shrink(3.0), CornerRadius::same(6), pal.sidebar);
         }
         let sorted = sort_col == Some(c);
-        let mut job = LayoutJob::simple(
-            name.clone(),
-            FontId::new(12.0, medium()),
-            if sorted { pal.accent } else { pal.text },
-            // Room either side for the sort mark, so centred text clears it.
-            COL_W - 40.0,
+        let galley = &headings[j];
+        let pos = egui::pos2(
+            rect.center().x + if sorted { 8.5 } else { 0. },
+            rect.center().y - galley.size().y / 2.0,
         );
-        job.wrap.max_rows = 2;
-        job.halign = Align::Center;
-        let galley = ui.painter().layout_job(job);
-        // A centred job lays its lines out around x = 0.
-        let pos = egui::pos2(rect.center().x, rect.center().y - galley.size().y / 2.0);
-        hp.galley(pos, galley, pal.text);
+        hp.galley(pos, galley.clone(), pal.text);
         if sorted {
             hp.text(
-                egui::pos2(rect.right() - 12.0, rect.center().y),
+                egui::pos2(rect.left() + 12.0, rect.center().y),
                 Align2::CENTER_CENTER,
                 icon::SORT_ASCENDING,
                 FontId::proportional(13.0),

@@ -275,17 +275,6 @@ fn filters(ui: &mut egui::Ui, pal: &Palette, data: &Data, all: &[&DueItem], f: &
         f.section = None;
     }
     ui.horizontal_wrapped(|ui| {
-        if let Some(pick) = crate::ui::sections::section_pills(
-            ui,
-            pal,
-            data,
-            &sections,
-            f.section.as_deref(),
-            "All",
-        ) {
-            f.section = pick;
-        }
-        ui.add_space(6.0);
         // People with at least one assessment (in the chosen section).
         let mut people: BTreeMap<String, Id> = BTreeMap::new();
         for i in all

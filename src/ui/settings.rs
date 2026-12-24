@@ -10,13 +10,6 @@ mod report;
 mod review;
 mod schedule;
 mod sections_tests;
-pub(crate) use sections_tests::{show as edit_sections, SectionsTab as SectionEditor};
-pub(crate) fn section_editor(id: &str) -> SectionEditor {
-    let mut editor = SectionEditor::default();
-    editor.expanded.insert(id.into());
-    editor
-}
-
 use crate::model::Permission;
 use egui::{Button, Frame, Margin, RichText, Stroke};
 
