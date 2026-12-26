@@ -1,4 +1,4 @@
-//! The report as a PDF: A4 landscape, a part per section with bookmarks,
+//! The report as a PDF: A4, a part per section with bookmarks,
 //! headings repeated on every page, and the app's own fonts embedded (so the
 //! text can be searched and copied). Letters those fonts lack come from
 //! Windows' fonts.
@@ -26,12 +26,10 @@ const PAGE_W: f32 = 841.89;
 const PAGE_H: f32 = 595.28;
 const MARGIN: f32 = 34.0;
 const WIDTH: f32 = PAGE_W - 2.0 * MARGIN;
-/// Where a page's content ends; the footer is below.
-const BOTTOM: f32 = PAGE_H - 44.0;
 
 const INK: u32 = 0x1F1E1D;
 const MUTED: u32 = 0x73726C;
-const RULE: u32 = 0xD9D6CC;
+pub(crate) const RULE: u32 = 0xD9D6CC;
 const HEAD: u32 = 0xF0EEE6;
 
 const PAD: f32 = 3.0;
@@ -42,7 +40,7 @@ const PER_CHAR: f32 = 4.7;
 const SPLIT_AT: f64 = 190.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Face {
+pub(crate) enum Face {
     Regular,
     Medium,
     Serif,
@@ -207,7 +205,7 @@ fn clean(s: &str) -> String {
         .collect()
 }
 
-enum Step {
+pub(crate) enum Step {
     Box {
         x: f32,
         y: f32,
@@ -238,6 +236,8 @@ enum Step {
 }
 
 struct Layout<'a> {
+    width: f32,
+    bottom: f32,
     fonts: &'a Fonts,
     /// Each page's steps, and the part it belongs to.
     pages: Vec<(Vec<Step>, usize)>,
@@ -259,7 +259,7 @@ impl Layout<'_> {
 
     /// Starts a new page unless `h` fits on this one.
     fn room(&mut self, h: f32) {
-        if self.y + h > BOTTOM {
+        if self.y + h > self.bottom {
             self.new_page();
         }
     }
@@ -277,7 +277,7 @@ impl Layout<'_> {
     }
 
     fn paragraph(&mut self, face: Face, size: f32, color: u32, text: &str) {
-        for l in self.fonts.wrap(face, size, text, WIDTH) {
+        for l in self.fonts.wrap(face, size, text, self.width) {
             self.room(size * LEADING);
             let top = self.y;
             self.line(MARGIN, top, face, size, color, &l);
@@ -287,7 +287,7 @@ impl Layout<'_> {
 
     fn sheet(&mut self, doc: &Document, s: &Sheet) {
         // The schedule is short: it follows on when there is room.
-        if s.part == Part::Schedule && !self.pages.is_empty() && self.y + 170.0 < BOTTOM {
+        if s.part == Part::Schedule && !self.pages.is_empty() && self.y + 170.0 < self.bottom {
             self.starts.push(self.pages.len() - 1);
             self.y += 16.0;
         } else {
@@ -313,7 +313,7 @@ impl Layout<'_> {
                     for (label, value) in facts {
                         for (i, l) in self
                             .fonts
-                            .wrap(Face::Regular, 9.0, value, WIDTH - 120.0)
+                            .wrap(Face::Regular, 9.0, value, self.width - 120.0)
                             .into_iter()
                             .enumerate()
                         {
@@ -342,7 +342,7 @@ impl Layout<'_> {
                         self.line(MARGIN + 120.0, top, Face::Regular, 9.0, MUTED, what);
                         self.step(Step::PageOf {
                             sheet: i,
-                            right: MARGIN + 520.0,
+                            right: MARGIN + self.width.min(520.0),
                             y: top + 8.7,
                         });
                         self.y += 14.0;
@@ -359,6 +359,7 @@ impl Layout<'_> {
                             ("Signature", 50.0, 190.0),
                             ("Date", 28.0, 110.0),
                         ] {
+                            let w = w * ((self.width - 174.0) / 490.0).min(1.0);
                             self.line(x, top, Face::Regular, 9.0, MUTED, label);
                             self.step(Step::Line {
                                 x: x + gap,
@@ -396,7 +397,8 @@ impl Layout<'_> {
 
     fn table(&mut self, t: &Table) {
         let total: f64 = t.heads.iter().map(|(_, w)| w).sum();
-        if !t.split || total <= SPLIT_AT {
+        let split_at = SPLIT_AT * f64::from(self.width / WIDTH);
+        if !t.split || total <= split_at {
             // A grouped table's first column is its bands.
             let first = usize::from(t.grouped);
             self.columns(t, &(first..t.heads.len()).collect::<Vec<_>>());
@@ -406,7 +408,7 @@ impl Layout<'_> {
         let mut lot = vec![0];
         let mut used = t.heads[0].1;
         for c in 1..t.heads.len() {
-            if used + t.heads[c].1 > SPLIT_AT && lot.len() > 1 {
+            if used + t.heads[c].1 > split_at && lot.len() > 1 {
                 self.columns(t, &lot);
                 lot.truncate(1);
                 used = t.heads[0].1;
@@ -420,7 +422,7 @@ impl Layout<'_> {
     /// The table's columns `cols`, its headings repeated on every page.
     fn columns(&mut self, t: &Table, cols: &[usize]) {
         let total: f64 = cols.iter().map(|c| t.heads[*c].1).sum();
-        let per = PER_CHAR.min(WIDTH / total as f32);
+        let per = PER_CHAR.min(self.width / total as f32);
         let size = if per < 4.2 { 6.8 } else { 7.6 };
         let fonts = self.fonts;
         // No narrower than the longest word of its heading.
@@ -499,7 +501,7 @@ impl Layout<'_> {
             if t.grouped {
                 let name = row.first().map(|c| c.cell.words()).unwrap_or_default();
                 if group.as_ref() != Some(&name) {
-                    if self.y + band_h + tall(2) > BOTTOM {
+                    if self.y + band_h + tall(2) > self.bottom {
                         self.new_page();
                         draw_head(self);
                     }
@@ -520,11 +522,12 @@ impl Layout<'_> {
                 .collect();
             let tints: Vec<Option<&Tinted>> = cols.iter().map(|c| row.get(*c)).collect();
             let n = lines(&cells);
-            let page = BOTTOM - MARGIN - head_h - band_h;
+            let page = self.bottom - MARGIN - head_h - band_h;
             let mut from = 0;
             while from < n {
                 let left = n - from;
-                if self.y + tall(left) > BOTTOM && (tall(left) <= page || self.y + tall(1) > BOTTOM)
+                if self.y + tall(left) > self.bottom
+                    && (tall(left) <= page || self.y + tall(1) > self.bottom)
                 {
                     self.new_page();
                     draw_head(self);
@@ -533,7 +536,7 @@ impl Layout<'_> {
                     }
                 }
                 // A row taller than a page runs on to the next.
-                let fit = ((BOTTOM - self.y - 2.0 * PAD) / step).floor().max(1.0) as usize;
+                let fit = ((self.bottom - self.y - 2.0 * PAD) / step).floor().max(1.0) as usize;
                 let to = n.min(from + fit);
                 self.row(
                     &cells,
@@ -673,7 +676,7 @@ fn draw_text(
     }
 }
 
-fn draw(s: &mut Surface, fonts: &Fonts, step: &Step, starts: &[usize]) {
+fn draw(s: &mut Surface, fonts: &Fonts, step: &Step) {
     match step {
         Step::Box {
             x,
@@ -711,11 +714,7 @@ fn draw(s: &mut Surface, fonts: &Fonts, step: &Step, starts: &[usize]) {
             color,
             text,
         } => draw_text(s, fonts, (*x, *y), *face, *size, *color, text),
-        Step::PageOf { sheet, right, y } => {
-            let n = (starts[*sheet] + 1).to_string();
-            let x = right - fonts.width(Face::Regular, 9.0, &n);
-            draw_text(s, fonts, (x, *y), Face::Regular, 9.0, INK, &n);
-        }
+        Step::PageOf { .. } => unreachable!("resolved during pagination"),
     }
 }
 
@@ -747,63 +746,142 @@ fn letters(doc: &Document) -> BTreeSet<char> {
 }
 
 /// The finished file's bytes and how many pages it has.
-fn render(doc: &Document) -> Result<(Vec<u8>, usize), String> {
-    let fonts = Fonts::load(&letters(doc))?;
-    let mut l = Layout {
-        fonts: &fonts,
-        pages: Vec::new(),
-        starts: Vec::new(),
-        y: MARGIN,
-    };
-    for s in &doc.sheets {
-        l.sheet(doc, s);
-    }
-    let Layout { pages, starts, .. } = l;
 
-    let mut pdf = krilla::Document::new();
-    let count = pages.len();
-    let foot = |s: &mut Surface, x: f32, text: &str| {
-        let at = (x, PAGE_H - 24.0);
-        draw_text(s, &fonts, at, Face::Regular, 7.5, MUTED, text);
-    };
-    for (n, (steps, sheet)) in pages.iter().enumerate() {
-        let settings = PageSettings::from_wh(PAGE_W, PAGE_H).ok_or("Bad page size")?;
-        let mut page = pdf.start_page_with(settings);
-        let mut s = page.surface();
-        for step in steps {
-            draw(&mut s, &fonts, step, &starts);
+/// Final drawing instructions shared by the preview and PDF writer.
+/// Coordinates are in unscaled points, including the page dimensions.
+pub(crate) struct Pages {
+    pub width: f32,
+    pub height: f32,
+    pub pages: Vec<Vec<Step>>,
+    scale: f32,
+    fonts: Fonts,
+    outline: Vec<Part>,
+    author: String,
+    starts: Vec<usize>,
+}
+
+impl Pages {
+    pub(super) fn new(doc: &Document, portrait: bool, percent: u16) -> Result<Self, String> {
+        let scale = f32::from(percent) / 100.0;
+        let (w, h) = if portrait {
+            (PAGE_H, PAGE_W)
+        } else {
+            (PAGE_W, PAGE_H)
+        };
+        let (width, height) = (w / scale, h / scale);
+        let fonts = Fonts::load(&letters(doc))?;
+        let mut l = Layout {
+            fonts: &fonts,
+            width: width - 2.0 * MARGIN,
+            bottom: height - 44.0,
+            pages: Vec::new(),
+            starts: Vec::new(),
+            y: MARGIN,
+        };
+        for s in &doc.sheets {
+            l.sheet(doc, s);
         }
-        foot(&mut s, MARGIN, &doc.stamp);
-        let name = doc.sheets[*sheet].part.label();
-        let mid = (PAGE_W - fonts.width(Face::Regular, 7.5, name)) / 2.0;
-        foot(&mut s, mid, name);
-        let number = format!("Page {} of {count}", n + 1);
-        let right = PAGE_W - MARGIN - fonts.width(Face::Regular, 7.5, &number);
-        foot(&mut s, right, &number);
-        s.finish();
-        page.finish();
+        let Layout { pages, starts, .. } = l;
+
+        let count = pages.len();
+        let mut ready = Vec::with_capacity(count);
+        for (n, (mut steps, sheet)) in pages.into_iter().enumerate() {
+            for step in &mut steps {
+                if let Step::PageOf { sheet, right, y } = *step {
+                    let text = (starts[sheet] + 1).to_string();
+                    *step = Step::Text {
+                        x: right - fonts.width(Face::Regular, 9.0, &text),
+                        y,
+                        face: Face::Regular,
+                        size: 9.0,
+                        color: INK,
+                        text,
+                    };
+                }
+            }
+            let mut foot = |x, y, text: String| {
+                steps.push(Step::Text {
+                    x,
+                    y,
+                    face: Face::Regular,
+                    size: 7.5,
+                    color: MUTED,
+                    text,
+                })
+            };
+            let name = doc.sheets[sheet].part.label();
+            let mid = (width - fonts.width(Face::Regular, 7.5, name)) / 2.0;
+            let stamp = fonts.wrap(Face::Regular, 7.5, &doc.stamp, mid - MARGIN - 8.0);
+            for (i, line) in stamp.into_iter().take(3).enumerate() {
+                foot(MARGIN, height - 30.0 + i as f32 * 10.0, line);
+            }
+            foot(mid, height - 24.0, name.to_owned());
+            let number = format!("Page {} of {count}", n + 1);
+            foot(
+                width - MARGIN - fonts.width(Face::Regular, 7.5, &number),
+                height - 24.0,
+                number,
+            );
+            ready.push(steps);
+        }
+        Ok(Self {
+            width,
+            height,
+            scale,
+            fonts,
+            pages: ready,
+            starts,
+            outline: doc.sheets.iter().map(|s| s.part).collect(),
+            author: doc.author.clone(),
+        })
     }
-    let mut outline = Outline::new();
-    for (sheet, start) in doc.sheets.iter().zip(&starts) {
-        let to = XyzDestination::new(*start, Point::from_xy(0.0, 0.0));
-        outline.push_child(OutlineNode::new(sheet.part.label().to_owned(), to));
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        let mut pdf = krilla::Document::new();
+        for steps in &self.pages {
+            let settings = PageSettings::from_wh(self.width * self.scale, self.height * self.scale)
+                .ok_or("Bad page size")?;
+            let mut page = pdf.start_page_with(settings);
+            let mut s = page.surface();
+            s.push_transform(&krilla::geom::Transform::from_scale(self.scale, self.scale));
+            for step in steps {
+                draw(&mut s, &self.fonts, step);
+            }
+            s.pop();
+            s.finish();
+            page.finish();
+        }
+        let mut outline = Outline::new();
+        for (sheet, start) in self.outline.iter().zip(&self.starts) {
+            let to = XyzDestination::new(*start, Point::from_xy(0.0, 0.0));
+            outline.push_child(OutlineNode::new(sheet.label().to_owned(), to));
+        }
+        pdf.set_outline(outline);
+        pdf.set_metadata(
+            Metadata::new()
+                .title(TITLE.to_owned())
+                .authors(vec![self.author.clone()])
+                .language("en".to_owned()),
+        );
+        let bytes = pdf
+            .finish()
+            .map_err(|e| format!("Couldn't build the PDF: {e:?}"))?;
+        Ok(bytes)
     }
-    pdf.set_outline(outline);
-    pdf.set_metadata(
-        Metadata::new()
-            .title(TITLE.to_owned())
-            .authors(vec![doc.author.clone()])
-            .language("en".to_owned()),
-    );
-    let bytes = pdf
-        .finish()
-        .map_err(|e| format!("Couldn't build the PDF: {e:?}"))?;
-    Ok((bytes, count))
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        std::fs::write(path, self.bytes()?).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+fn render(doc: &Document) -> Result<(Vec<u8>, usize), String> {
+    let p = Pages::new(doc, false, 100)?;
+    Ok((p.bytes()?, p.pages.len()))
 }
 
 pub(super) fn write(doc: &Document, path: &Path) -> Result<(), String> {
-    let (bytes, _) = render(doc)?;
-    std::fs::write(path, bytes).map_err(|e| e.to_string())
+    Pages::new(doc, false, 100)?.save(path)
 }
 
 #[cfg(test)]

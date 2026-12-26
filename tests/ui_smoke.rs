@@ -2420,3 +2420,27 @@ fn sections_wrap_long_headers_even_when_sorted() {
     h.run();
     assert!(button(&h, LONG_TEST).rect().height() > 44.);
 }
+
+#[test]
+fn audit_pdf_preview_changes_orientation_and_scale() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 765);
+    go_settings_tab(&mut h, "Audit report");
+    button(&h, "Preview PDF…").click();
+    h.run();
+    button(&h, "Portrait").click();
+    h.run();
+    button(&h, "125%").click();
+    h.run();
+    for label in ["Portrait", "125%"] {
+        let node = button(&h, label);
+        assert!(
+            node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+                || node.accesskit_node().is_selected() == Some(true)
+        );
+    }
+    button(&h, "Save PDF…");
+    button(&h, "Close").click();
+    h.run();
+    assert!(!has_button(&h, "Save PDF…"));
+}

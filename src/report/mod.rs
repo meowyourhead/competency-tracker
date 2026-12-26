@@ -8,7 +8,7 @@
 //! Figures follow the Summary page: an assessment is one assigned test system
 //! for one active person, and is *current* when completed and not overdue.
 
-mod pdf;
+pub(crate) mod pdf;
 mod xlsx;
 
 use std::collections::{BTreeSet, HashMap};
@@ -1054,6 +1054,25 @@ pub fn export_audit_report(
     path: &Path,
     file: FileType,
 ) -> Result<(), String> {
+    let doc = document(data, opts, by, now)?;
+    match file {
+        FileType::Excel => xlsx::write(&doc, path).map_err(|e| e.to_string()),
+        FileType::Pdf => pdf::write(&doc, path),
+    }
+}
+
+pub(crate) fn pdf_preview(
+    data: &Data,
+    opts: &Options,
+    by: &str,
+    now: Ts,
+    portrait: bool,
+    scale: u16,
+) -> Result<pdf::Pages, String> {
+    pdf::Pages::new(&document(data, opts, by, now)?, portrait, scale)
+}
+
+fn document(data: &Data, opts: &Options, by: &str, now: Ts) -> Result<Document, String> {
     if let Some(p) = opts.problem() {
         return Err(p.to_owned());
     }
@@ -1080,10 +1099,7 @@ pub fn export_audit_report(
         author: by.to_owned(),
         sheets,
     };
-    match file {
-        FileType::Excel => xlsx::write(&doc, path).map_err(|e| e.to_string()),
-        FileType::Pdf => pdf::write(&doc, path),
-    }
+    Ok(doc)
 }
 
 #[cfg(test)]
@@ -1225,6 +1241,29 @@ mod tests {
             parts: Part::ALL.into_iter().collect(),
             removed: true,
             ..Options::default()
+        }
+    }
+
+    #[test]
+    fn preview_saves_both_orientations_at_different_scales() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preview.pdf");
+        for portrait in [false, true] {
+            for scale in [60, 100, 125] {
+                let p = pdf_preview(
+                    &sample(),
+                    &everything(),
+                    "Tester",
+                    ts(NOW.0, NOW.1, NOW.2),
+                    portrait,
+                    scale,
+                )
+                .unwrap();
+                assert_eq!(p.height > p.width, portrait);
+                assert!(!p.pages.is_empty());
+                p.save(&path).unwrap();
+                assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF"));
+            }
         }
     }
 
