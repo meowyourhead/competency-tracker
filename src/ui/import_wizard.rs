@@ -638,14 +638,12 @@ mod tests {
     fn import_with_a_failed_save_is_done_but_says_not_saved() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = harness(&dir);
-        // Today's snapshot cannot be written: a folder is in its place.
-        let name = crate::snapshot::snapshot_file_name(now_ts().date_naive(), "tester");
-        let target = dir
-            .path()
-            .join("CompetencyData")
-            .join("snapshots")
-            .join(name);
-        std::fs::create_dir_all(&target).unwrap();
+        let target = dir.path().join("CompetencyData").join("snapshots");
+        let parked = target.with_extension("parked");
+        if target.exists() {
+            std::fs::rename(&target, &parked).unwrap();
+        }
+        std::fs::write(&target, b"blocked").unwrap();
         h.state_mut()
             .wizard
             .load_sheets(vec![sheet("Hematology", "Xin Yi", "MT")]);
@@ -661,7 +659,10 @@ mod tests {
             .join("import-report.txt")
             .exists());
         // Once the save goes through, the note goes away.
-        std::fs::remove_dir(&target).unwrap();
+        std::fs::remove_file(&target).unwrap();
+        if parked.exists() {
+            std::fs::rename(&parked, &target).unwrap();
+        }
         h.state_mut().session.save_now(now_ts()).unwrap();
         h.run();
         assert!(h

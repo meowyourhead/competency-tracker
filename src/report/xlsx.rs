@@ -1,5 +1,5 @@
 //! The report as a workbook: one sheet per part, real dates and numbers,
-//! filters on the long tables, and set up to print on A4 landscape.
+//! filters on the long tables, and set up to print on A4.
 
 use std::path::Path;
 
@@ -131,12 +131,26 @@ fn put_table(ws: &mut Worksheet, st: &Styles, top: u32, t: &Table) -> Result<u32
     Ok(r)
 }
 
-fn put_sheet(wb: &mut Workbook, st: &Styles, doc: &Document, s: &Sheet) -> Result<(), XlsxError> {
+fn put_sheet(
+    wb: &mut Workbook,
+    st: &Styles,
+    doc: &Document,
+    s: &Sheet,
+    print: Option<super::pdf::Print>,
+) -> Result<(), XlsxError> {
     let ws = wb.add_worksheet();
     ws.set_name(s.part.label())?;
-    ws.set_landscape();
+    if print.is_some_and(|p| p.portrait) {
+        ws.set_portrait();
+    } else {
+        ws.set_landscape();
+    }
     ws.set_paper_size(9);
-    ws.set_print_fit_to_pages(1, 0);
+    if let Some(print) = print {
+        ws.set_print_scale(print.percent);
+    } else {
+        ws.set_print_fit_to_pages(1, 0);
+    }
     ws.set_margins(0.4, 0.4, 0.6, 0.6, 0.3, 0.3);
     ws.set_screen_gridlines(false);
     // In footers "&" starts a code; a literal one is doubled.
@@ -227,7 +241,11 @@ fn put_sheet(wb: &mut Workbook, st: &Styles, doc: &Document, s: &Sheet) -> Resul
     Ok(())
 }
 
-pub(super) fn write(doc: &Document, path: &Path) -> Result<(), XlsxError> {
+pub(super) fn write(
+    doc: &Document,
+    path: &Path,
+    print: Option<super::pdf::Print>,
+) -> Result<(), XlsxError> {
     let st = Styles::new();
     let mut wb = Workbook::new();
     wb.set_properties(
@@ -236,7 +254,7 @@ pub(super) fn write(doc: &Document, path: &Path) -> Result<(), XlsxError> {
             .set_author(clip(&doc.author)),
     );
     for s in &doc.sheets {
-        put_sheet(&mut wb, &st, doc, s)?;
+        put_sheet(&mut wb, &st, doc, s, print)?;
     }
     wb.save(path)
 }

@@ -620,7 +620,13 @@ impl<'a> Report<'a> {
                     s.status == StaffStatus::Active
                         || (self.opts.removed && dates != MatrixDates::NextDue)
                 })
-                .filter(|s| tests.iter().any(|t| s.assignments.contains_key(&t.id)))
+                .filter(|s| {
+                    tests.iter().any(|t| {
+                        s.assignments
+                            .get(&t.id)
+                            .is_some_and(|a| a.state == AssignState::Assigned)
+                    })
+                })
                 .collect();
             if staff.is_empty() {
                 continue;
@@ -646,7 +652,7 @@ impl<'a> Report<'a> {
                                 cell: self.matrix_cell(i),
                                 tint: Some(Standing::of(i)),
                             },
-                            (None, Some(AssignState::Na)) => text("N/A").into(),
+                            (None, Some(AssignState::Na)) => text("").into(),
                             // Removed: what they had last done.
                             (None, Some(AssignState::Assigned)) => {
                                 let last = self.last_record(&s.id, &t.id);
@@ -1056,20 +1062,31 @@ pub fn export_audit_report(
 ) -> Result<(), String> {
     let doc = document(data, opts, by, now)?;
     match file {
-        FileType::Excel => xlsx::write(&doc, path).map_err(|e| e.to_string()),
-        FileType::Pdf => pdf::write(&doc, path),
+        FileType::Excel => xlsx::write(&doc, path, None).map_err(|e| e.to_string()),
+        FileType::Pdf => pdf::prepare(&doc, Default::default())?.save(path),
     }
 }
 
-pub(crate) fn pdf_preview(
+pub(crate) fn print_excel(
     data: &Data,
     opts: &Options,
     by: &str,
     now: Ts,
-    portrait: bool,
-    scale: u16,
-) -> Result<pdf::Pages, String> {
-    pdf::Pages::new(&document(data, opts, by, now)?, portrait, scale)
+    path: &Path,
+    print: pdf::Print,
+) -> Result<(), String> {
+    let doc = document(data, opts, by, now)?;
+    xlsx::write(&doc, path, Some(print)).map_err(|e| e.to_string())
+}
+
+pub(crate) fn prepare_pdf(
+    data: &Data,
+    opts: &Options,
+    by: &str,
+    now: Ts,
+    print: pdf::Print,
+) -> Result<pdf::Proof, String> {
+    pdf::prepare(&document(data, opts, by, now)?, print)
 }
 
 fn document(data: &Data, opts: &Options, by: &str, now: Ts) -> Result<Document, String> {
@@ -1241,29 +1258,6 @@ mod tests {
             parts: Part::ALL.into_iter().collect(),
             removed: true,
             ..Options::default()
-        }
-    }
-
-    #[test]
-    fn preview_saves_both_orientations_at_different_scales() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("preview.pdf");
-        for portrait in [false, true] {
-            for scale in [60, 100, 125] {
-                let p = pdf_preview(
-                    &sample(),
-                    &everything(),
-                    "Tester",
-                    ts(NOW.0, NOW.1, NOW.2),
-                    portrait,
-                    scale,
-                )
-                .unwrap();
-                assert_eq!(p.height > p.width, portrait);
-                assert!(!p.pages.is_empty());
-                p.save(&path).unwrap();
-                assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF"));
-            }
         }
     }
 
@@ -1505,6 +1499,33 @@ mod tests {
     }
 
     #[test]
+    fn preview_print_settings_reach_excel() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preview.xlsx");
+        print_excel(
+            &sample(),
+            &everything(),
+            "tester",
+            ts(2026, 5, 1),
+            &path,
+            pdf::Print {
+                portrait: true,
+                percent: 85,
+            },
+        )
+        .unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let mut xml = String::new();
+        zip.by_name("xl/worksheets/sheet1.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.contains(r#"orientation="portrait""#));
+        assert!(xml.contains(r#"scale="85""#));
+    }
+
+    #[test]
     fn matrix_shows_the_dates_picked() {
         let cell = |dates, removed| {
             let opts = Options {
@@ -1524,11 +1545,11 @@ mod tests {
         let none: [&str; 0] = [];
         let (amy, zed, olaf) = cell(NextDue, true);
         assert_eq!(amy, ["1 Oct 2026*"]);
-        assert_eq!(zed, ["N/A", "Not done"]);
+        assert_eq!(zed, ["Not done"]);
         assert_eq!(olaf, none, "nothing is due from removed staff");
         let (amy, zed, olaf) = cell(Completed, true);
         assert_eq!(amy, ["1 Oct 2025*"]);
-        assert_eq!(zed, ["N/A", "Not done"]);
+        assert_eq!(zed, ["Not done"]);
         assert_eq!(olaf, ["2024-06-01"]);
         let (amy, _, olaf) = cell(Both, false);
         assert_eq!(amy, ["1 Oct 2025*\nDue 1 Oct 2026"]);

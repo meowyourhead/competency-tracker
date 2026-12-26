@@ -377,7 +377,7 @@ fn fonts_register_serif_and_medium_and_headings_render() {
     let families: Vec<egui::FontFamily> = h
         .ctx
         .fonts(|f| f.definitions().families.keys().cloned().collect());
-    for name in ["serif", "serif-regular", "medium"] {
+    for name in ["serif", "serif-text", "medium"] {
         assert!(
             families.contains(&egui::FontFamily::Name(name.into())),
             "missing family {name}"
@@ -387,6 +387,21 @@ fn fonts_register_serif_and_medium_and_headings_render() {
         .ctx
         .fonts(|f| f.definitions().families[&egui::FontFamily::Proportional][0].clone());
     assert_eq!(regular, "Inter-Regular");
+    h.ctx.fonts(|f| {
+        let defs = f.definitions();
+        for family in ["serif", "serif-text"] {
+            let chain = &defs.families[&egui::FontFamily::Name(family.into())];
+            let expected = if cfg!(debug_assertions)
+                && std::path::Path::new("tiempos-font-family.zip").exists()
+            {
+                "TestTiempos"
+            } else {
+                "SourceSerif4"
+            };
+            assert!(chain[0].starts_with(expected));
+            assert!(chain.iter().any(|face| face.starts_with("SourceSerif4")));
+        }
+    });
     // Pages carry no title of their own: the sidebar names them.
     assert_eq!(h.query_all_by_label("Summary").count(), 1);
 }
@@ -607,7 +622,14 @@ fn refresh_selects_earlier_completion_and_target() {
     let dir = tempfile::tempdir().unwrap();
     let (mut h, _) = six_completions(&dir);
     open_cell(&mut h, "Agnes \u{b7} Cobas");
-    button(&h, "Refresh due date").click();
+    button(
+        &h,
+        &format!(
+            "{}  Refresh dates",
+            egui_phosphor::regular::ARROWS_CLOCKWISE
+        ),
+    )
+    .click();
     h.run();
     h.get_by_value(&format!(
         "4th Annual - {}",
@@ -931,16 +953,24 @@ fn has_button(h: &Harness<'static, TrackerApp>, label: &str) -> bool {
 }
 
 #[test]
-fn mark_na_closes_open_form() {
+fn unassign_closes_open_form() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = seeded(&dir, 365);
     open_cell(&mut h, "Agnes \u{b7} Cobas");
+    let menu = button(&h, "Unassign from test").rect();
+    let close = button(&h, "Close panel").rect();
+    assert!(
+        menu.right() <= close.left() && menu.bottom() < button(&h, "Mark complete").rect().top()
+    );
+    assert!(h
+        .query_all_by_label("Agnes")
+        .any(|n| n.rect().right() <= menu.left() && n.rect().y_range().contains(menu.center().y)));
     button(&h, "Mark complete").click();
     h.run();
     assert!(has_button(&h, "Save"));
-    h.get_by_label_contains("Mark N/A / Unassign").click();
+    h.get_by_label_contains("Unassign from test").click();
     h.run();
-    button(&h, "Mark N/A").click();
+    button(&h, "Unassign").click();
     h.run();
     let agnes = h
         .state()
@@ -951,7 +981,7 @@ fn mark_na_closes_open_form() {
         .find(|s| s.id == "p-agnes")
         .unwrap()
         .clone();
-    assert_eq!(agnes.assignments["t-cobas"].state, AssignState::Na);
+    assert!(!agnes.assignments.contains_key("t-cobas"));
     assert!(!has_button(&h, "Save"), "the Mark complete form is gone");
 }
 
@@ -1010,7 +1040,14 @@ fn clear_due_date_needs_an_override() {
     assert!(!button(&h, "Clear").accesskit_node().is_disabled());
     button(&h, "Cancel").click();
     h.run();
-    button(&h, "Refresh due date").click();
+    button(
+        &h,
+        &format!(
+            "{}  Refresh dates",
+            egui_phosphor::regular::ARROWS_CLOCKWISE
+        ),
+    )
+    .click();
     h.run();
     assert_eq!(h.state().session().data().due_overrides.len(), 1);
     button(&h, "Apply date").click();
@@ -1024,9 +1061,9 @@ fn escape_with_menu_open_keeps_panel() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = seeded(&dir, 365);
     open_cell(&mut h, "Agnes \u{b7} Cobas");
-    h.get_by_label_contains("Mark N/A / Unassign").click();
+    h.get_by_label_contains("Unassign from test").click();
     h.run();
-    assert!(has_button(&h, "Mark N/A"));
+    assert!(has_button(&h, "Unassign"));
     h.key_press(egui::Key::Escape);
     h.run();
     assert!(
@@ -1653,7 +1690,13 @@ fn admin_can_save_selective_permissions_without_restricting_admins() {
     for label in ["Skip stage", "Set due date", "Add delay note"] {
         assert!(button(&h, label).accesskit_node().is_disabled());
     }
-    assert!(!has_button(&h, "Refresh due date"));
+    assert!(!has_button(
+        &h,
+        &format!(
+            "{}  Refresh dates",
+            egui_phosphor::regular::ARROWS_CLOCKWISE
+        )
+    ));
     button(&h, "Cobas").click_secondary();
     h.run();
     assert!(!has_button(&h, "Edit test & manage personnel"));
@@ -1679,14 +1722,17 @@ fn standard_defaults_allow_competency_work_but_block_assignments_and_staff_chang
     for label in [
         "Mark complete",
         "Set due date",
-        "Refresh due date",
+        &format!(
+            "{}  Refresh dates",
+            egui_phosphor::regular::ARROWS_CLOCKWISE
+        ),
         "Skip stage",
         "Add delay note",
     ] {
         assert!(!button(&h, label).accesskit_node().is_disabled());
     }
     assert!(h
-        .get_by_label_contains("Mark N/A / Unassign")
+        .get_by_label_contains("Unassign from test")
         .accesskit_node()
         .is_disabled());
     button(&h, "Close panel").click();
@@ -2422,25 +2468,282 @@ fn sections_wrap_long_headers_even_when_sorted() {
 }
 
 #[test]
-fn audit_pdf_preview_changes_orientation_and_scale() {
+fn appearance_preserves_style_when_switching_modes() {
+    use competency_tracker::prefs::Theme;
     let dir = tempfile::tempdir().unwrap();
-    let mut h = seeded(&dir, 765);
-    go_settings_tab(&mut h, "Audit report");
-    button(&h, "Preview PDF…").click();
-    h.run();
-    button(&h, "Portrait").click();
-    h.run();
-    button(&h, "125%").click();
-    h.run();
-    for label in ["Portrait", "125%"] {
-        let node = button(&h, label);
-        assert!(
-            node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
-                || node.accesskit_node().is_selected() == Some(true)
-        );
+    let mut h = seeded(&dir, 30);
+    go_settings_tab(&mut h, "Appearance");
+    for (name, theme) in [
+        ("Glass", Theme::Glass),
+        ("Gruvbox", Theme::Gruvbox),
+        ("Catppuccin", Theme::Catppuccin),
+        ("Claude", Theme::Light),
+    ] {
+        button(&h, name).click();
+        h.run();
+        assert_eq!(h.state().prefs().theme, theme);
+        button(&h, "Switch to dark mode").click();
+        h.run();
+        assert_eq!(h.state().prefs().theme, theme.toggle());
+        h.get_by_label("Light").click();
+        h.run();
+        assert_eq!(h.state().prefs().theme, theme);
     }
-    button(&h, "Save PDF…");
-    button(&h, "Close").click();
+}
+
+#[test]
+fn gruvbox_short_sidebar_still_navigates() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 30);
+    go_settings_tab(&mut h, "Appearance");
+    button(&h, "Gruvbox").click();
     h.run();
-    assert!(!has_button(&h, "Save PDF…"));
+    h.set_size(egui::vec2(1280., 320.));
+    h.run();
+    button(&h, "Summary").click();
+    h.run();
+    button(&h, "Settings").click();
+    h.run();
+    button(&h, "Gruvbox");
+}
+
+#[test]
+fn tutorials_follow_the_active_page_and_can_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    for page in ["Summary", "Sections", "Personnel", "History", "Settings"] {
+        button(&h, page).click();
+        h.run();
+        let tour = button(&h, "Tutorial");
+        assert!(tour.rect().bottom() > 750.);
+        tour.click();
+        h.run();
+        h.get_by_label_contains(&format!("{page}   1 /"));
+        let mut n = 0;
+        while has_button(&h, "Next") && n < 12 {
+            button(&h, "Next").click();
+            h.run();
+            n += 1;
+        }
+        assert!(n > 0);
+        button(&h, "Finish").click();
+        h.run();
+        assert!(!has_button(&h, "End tour"));
+    }
+}
+
+#[test]
+fn dashboard_has_section_menu_on_chip_and_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    for label in ["Chemistry", "Chemistry 50% current"] {
+        button(&h, label).click_secondary();
+        h.run();
+        button(&h, "Edit section").click();
+        h.run();
+        button(&h, "Cancel").click();
+        h.run();
+    }
+}
+
+#[test]
+fn confirm_individual_imported_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = review_list(&dir);
+    open_cell(&mut h, "Agnes \u{b7} Cobas");
+    h.get_by_label_contains("Show details of Initial").click();
+    h.run();
+    button(&h, "Confirm entry").click();
+    h.run();
+    assert_eq!(unconfirmed(&h).len(), 3);
+    assert!(!has_button(&h, "Confirm entry"));
+    assert_eq!(
+        h.state().session().data().audit.last().unwrap().action,
+        "record.confirm"
+    );
+}
+
+#[test]
+fn audit_proof_changes_orientation_and_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    go_settings_tab(&mut h, "Audit report");
+    button(&h, "Preview report").click();
+    h.run();
+    h.get_by_label_contains("Page 1 of");
+    let paper_height = |h: &Harness<'static, TrackerApp>| {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|item| match &item.shape {
+                egui::Shape::Rect(r) if r.fill == egui::Color32::WHITE && r.rect.width() > 350. => {
+                    Some(r.rect.height())
+                }
+                _ => None,
+            })
+            .fold(0f32, f32::max)
+    };
+    let full = paper_height(&h);
+    assert!(full > 500. && full < 800.);
+    h.get_by_label("\u{2212}").click();
+    h.run();
+    assert!((paper_height(&h) - full * 0.9).abs() < 2.);
+    h.get_by_label("+").click();
+    h.run();
+    assert!((paper_height(&h) - full).abs() < 2.);
+    h.get_by_label("Fit width").click();
+    h.run();
+    let check_paper = |h: &Harness<'static, TrackerApp>| {
+        let screen = h.ctx.content_rect();
+        let visible = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|item| {
+                let egui::Shape::Rect(r) = &item.shape else {
+                    return None;
+                };
+                (r.fill == egui::Color32::WHITE && r.rect.width() > screen.width() * 0.85)
+                    .then(|| item.clip_rect.intersect(r.rect).intersect(screen).height())
+            })
+            .fold(0f32, f32::max);
+        assert!(
+            visible >= screen.height() * 0.70,
+            "visible paper {visible} in {screen:?}"
+        );
+    };
+    check_paper(&h);
+    h.get_by_label("Portrait").click();
+    h.run();
+    check_paper(&h);
+    h.set_size(egui::vec2(1024., 660.));
+    h.run();
+    check_paper(&h);
+    button(&h, "Next page").click();
+    h.run();
+    h.get_by_label_contains("Page 2 of");
+    button(&h, "Close preview").click();
+    h.run();
+    assert!(!has_button(&h, "Save PDF"));
+}
+
+#[test]
+fn history_undo_only_does_not_restore_a_later_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = review_list(&dir);
+    for label in [
+        "Confirm all",
+        "Confirm",
+        "Removed staff (2)",
+        "Delete all",
+        "Delete",
+        "History",
+    ] {
+        button(&h, label).click();
+        h.run();
+    }
+    h.get_by_label("Confirmed 2 imported records").hover();
+    h.run();
+    button(&h, "Undo only this action").click();
+    h.run();
+    button(&h, "Confirm single undo").click();
+    h.run();
+    assert_eq!(unconfirmed(&h).len(), 2);
+    assert_eq!(h.state().session().data().records.len(), 2);
+    assert_eq!(
+        h.state().session().data().audit.last().unwrap().action,
+        "history.undo_one"
+    );
+}
+
+#[test]
+fn default_schedule_can_be_renamed_without_changing_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    go_settings_tab(&mut h, "Schedule");
+    let field = h
+        .query_all_by_value("Global")
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput)
+        .unwrap();
+    field.click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("Laboratory schedule".into()));
+    h.run();
+    button(&h, "Save").click();
+    h.run();
+    let d = h.state().session().data();
+    assert_eq!(d.default_rule_id, "r-global");
+    assert_eq!(d.rule_for_test("t-cobas").name, "Laboratory schedule");
+}
+
+#[test]
+fn delay_hint_clears_field_edges_in_all_themes() {
+    for theme in ["Claude", "Glass", "Gruvbox", "Catppuccin"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = seeded(&dir, 365);
+        go_settings_tab(&mut h, "Appearance");
+        button(&h, theme).click();
+        h.run();
+        open_cell(&mut h, "Agnes \u{b7} Cobas");
+        button(&h, "Add delay note").click();
+        h.run();
+        for dark in [false, true] {
+            if dark {
+                button(&h, "Switch to dark mode").click();
+                h.run();
+            }
+            let hint = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|item| match &item.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Reason" => Some(t.pos),
+                    _ => None,
+                })
+                .expect("visible delay hint");
+            let field = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Rect(r) if r.rect.contains(hint) && r.rect.width() > 100. => {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| a.area().total_cmp(&b.area()))
+                .unwrap();
+            let inset = hint - field.min;
+            assert!(
+                inset.x >= 9. && inset.y >= 6. && inset.y <= 14.,
+                "{theme} {dark}: {inset:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn completed_grid_repeats_only_the_date_in_pending_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    button(&h, "Sections").click();
+    h.run();
+    button(&h, "Completed").click();
+    h.run();
+    let cell = h.get_by_label("Agnes \u{b7} Cobas").rect();
+    let labels: Vec<_> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|item| match &item.shape {
+            egui::Shape::Text(t) if cell.contains(t.pos) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels.len(), 3, "{labels:?}");
+    assert_eq!(labels[1], labels[2]);
+    for label in labels {
+        chrono::NaiveDate::parse_from_str(label, "%d %b %Y").unwrap();
+    }
 }

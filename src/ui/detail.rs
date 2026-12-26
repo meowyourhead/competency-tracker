@@ -21,7 +21,7 @@ use crate::schedule::{
     PairState,
 };
 use crate::ui::app::{Ctx, Toast};
-use crate::ui::theme::{heading, medium, Palette};
+use crate::ui::theme::{medium, Palette};
 use crate::ui::timeline::{self, stage_chip, stage_color, stage_kind};
 use crate::ui::widgets::{date_picker, due_pill, icon_button, section_chip, section_color};
 
@@ -77,6 +77,7 @@ pub(crate) struct DetailState {
 
 /// A change requested this frame, applied once drawing is done.
 enum Op {
+    ConfirmRecord(Id),
     Complete {
         date: NaiveDate,
         stage: u32,
@@ -114,6 +115,10 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut DetailState) {
     // Esc closes the panel, unless it is closing a popup, a modal or a text field.
     let busy = egui::Popup::is_any_open(ui.ctx())
         || ui.memory(|m| m.focused().is_some() || m.top_modal_layer().is_some());
+    if ui.input(|i| i.key_pressed(Key::Escape)) && !busy && state.confirm.is_some() {
+        state.confirm = None;
+        return;
+    }
     if ui.input(|i| i.key_pressed(Key::Escape)) && !busy {
         *cx.open_detail = None;
         return;
@@ -136,9 +141,11 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut DetailState) {
                 "Not found",
                 "This person or test no longer exists.",
                 None,
+                |_| {},
             );
             return;
         };
+        let assign = staff.assignments.get(&test_id).map(|a| a.state);
         let color = section_color(data, &sec.id).unwrap_or(cx.pal.muted);
         close = header(
             ui,
@@ -146,10 +153,22 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut DetailState) {
             &staff.name,
             &test.name,
             Some((&sec.name, color)),
+            |ui| {
+                if assign == Some(AssignState::Assigned) {
+                    let clicked = ui
+                        .add_enabled_ui(cx.session.can_edit(Permission::Assign), |ui| {
+                            icon_button(ui, cx.pal, icon::USER_MINUS, "Unassign from test")
+                                .clicked()
+                        })
+                        .inner;
+                    if clicked {
+                        state.confirm = Some(Confirm::Unassign);
+                    }
+                }
+            },
         );
         let rule = data.rule_for_test(&test_id);
         let pair = pair_state(data, &staff_id, &test_id);
-        let assign = staff.assignments.get(&test_id).map(|a| a.state);
         let info = next_due(rule, &pair, &data.settings);
         let editing = cx.session.is_editing();
         let view = View {
@@ -177,15 +196,15 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut DetailState) {
                     );
                 });
             }
-            Some(AssignState::Na) => {
-                ui.label(RichText::new("N/A \u{2014} not applicable").color(cx.pal.muted));
-            }
-            None => {
+            Some(AssignState::Na) | None => {
                 ui.label(RichText::new("Not assigned").color(cx.pal.muted));
             }
         }
         ui.add_space(10.0);
-        op = actions(ui, &view, state, assign, &info);
+        let guide_top=ui.cursor().top();
+        if op.is_none() {
+            op = actions(ui, &view, state, assign, &info);
+        }
         if cx.session.can_edit(Permission::Refresh)
             && assign == Some(AssignState::Assigned)
             && op.is_none()
@@ -198,6 +217,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut DetailState) {
         } else {
             state.refresh = None;
         }
+        super::guide::strip(ui,guide_top,"Competency actions","Record a completion or use Refresh dates to choose the completion and the pending stage. Unassign beside the name keeps previous records.");
         // An entry being edited shows its own error, beside its form.
         if !editing_entry(state) {
             if let Some(e) = &state.error {
@@ -217,6 +237,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut DetailState) {
             assign == Some(AssignState::Assigned),
         );
         ui.add_space(18.0);
+        super::guide::mark(ui,egui::Rect::from_min_size(ui.cursor().min,egui::vec2(ui.available_width(),120.)),"Completion history","Open an imported entry to see who recorded it. Confirm entry verifies an unconfirmed date.");
         section_title(ui, cx.pal, "History");
         let entries = history(data, &staff_id, &test_id);
         if let Some(o) = history_list(ui, &view, state, &entries, &pair) {
@@ -272,12 +293,23 @@ fn header(
     title: &str,
     subtitle: &str,
     section: Option<(&str, Color32)>,
+    assignment: impl FnOnce(&mut egui::Ui),
 ) -> bool {
     let mut close = false;
     ui.horizontal(|ui| {
-        heading(ui, title);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             close = icon_button(ui, pal, icon::X, "Close panel").clicked();
+            assignment(ui);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .family(crate::ui::theme::serif())
+                            .size(26.),
+                    )
+                    .wrap(),
+                );
+            });
         });
     });
     ui.horizontal_wrapped(|ui| {
@@ -327,7 +359,11 @@ fn refresh_date(
         if ui
             .add_enabled(
                 !records.is_empty() && !stages.is_empty(),
-                Button::new("Refresh due date"),
+                Button::new(
+                    RichText::new(format!("{}  Refresh dates", icon::ARROWS_CLOCKWISE))
+                        .color(v.pal.accent),
+                )
+                .fill(v.pal.accent.gamma_multiply(0.09)),
             )
             .on_disabled_hover_text("A completion and a pending stage are required.")
             .clicked()
@@ -350,7 +386,7 @@ fn refresh_date(
     let mut action = None;
     let mut close = false;
     card(ui, v.pal, |ui| {
-        ui.label(RichText::new("Refresh due date").strong());
+        ui.label(RichText::new("Refresh dates").strong());
         ui.label("Based on completion");
         let label =
             |r: &crate::model::Record| format!("{} - {}", r.stage_label, fmt_date(r.completed_on));
@@ -424,23 +460,28 @@ fn refresh_date(
 
 fn pair_state<'a>(data: &'a Data, staff_id: &str, test_id: &str) -> PairState<'a> {
     let is = |s: &str, t: &str| s == staff_id && t == test_id;
+    let records: Vec<_> = data
+        .records
+        .iter()
+        .filter(|r| is(&r.staff_id, &r.test_id))
+        .collect();
+    let override_ = data
+        .due_overrides
+        .iter()
+        .filter(|o| is(&o.staff_id, &o.test_id))
+        .max_by_key(|o| o.at);
+    let skipped = data
+        .skipped
+        .iter()
+        .filter(|s| {
+            is(&s.staff_id, &s.test_id) && !crate::query::placeholder(data, s, override_, &records)
+        })
+        .map(|s| s.stage_index)
+        .collect();
     PairState {
-        records: data
-            .records
-            .iter()
-            .filter(|r| is(&r.staff_id, &r.test_id))
-            .collect(),
-        skipped: data
-            .skipped
-            .iter()
-            .filter(|s| is(&s.staff_id, &s.test_id))
-            .map(|s| s.stage_index)
-            .collect(),
-        override_: data
-            .due_overrides
-            .iter()
-            .filter(|o| is(&o.staff_id, &o.test_id))
-            .max_by_key(|o| o.at),
+        records,
+        skipped,
+        override_,
         assigned_on: data
             .staff(staff_id)
             .and_then(|s| s.assignments.get(test_id))
@@ -459,6 +500,7 @@ fn actions(
     let mut op = None;
     let on = v.editing;
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(10., 10.);
         // A button that doesn't fit moves to the next line whole.
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         match assign {
@@ -466,7 +508,9 @@ fn actions(
                 if ui
                     .add_enabled(
                         v.session.can_edit(Permission::Complete),
-                        Button::new("Mark complete"),
+                        Button::new(RichText::new("Mark complete").color(v.pal.green_fg))
+                            .fill(v.pal.green_bg)
+                            .stroke(Stroke::new(1., v.pal.green_fg.gamma_multiply(0.45))),
                     )
                     .clicked()
                 {
@@ -480,7 +524,8 @@ fn actions(
                 if ui
                     .add_enabled(
                         v.session.can_edit(Permission::Delay),
-                        Button::new("Add delay note"),
+                        Button::new(RichText::new("Add delay note").color(v.pal.yellow_fg))
+                            .fill(v.pal.yellow_bg),
                     )
                     .clicked()
                 {
@@ -509,19 +554,6 @@ fn actions(
                 {
                     state.due_pick = Some(info.due_on.unwrap_or(v.today));
                 }
-                // A plain button (not a nested ui), so the row can wrap it.
-                let menu = ui.add_enabled(
-                    v.session.can_edit(Permission::Assign),
-                    Button::new(format!("Mark N/A / Unassign  {}", icon::CARET_DOWN)),
-                );
-                egui::Popup::menu(&menu).show(|ui| {
-                    if ui.button("Mark N/A").clicked() {
-                        op = Some(Op::Assign(Some(AssignState::Na)));
-                    }
-                    if ui.button("Unassign").clicked() {
-                        state.confirm = Some(Confirm::Unassign);
-                    }
-                });
             }
             Some(AssignState::Na) | None => {
                 if ui
@@ -532,16 +564,6 @@ fn actions(
                     .clicked()
                 {
                     op = Some(Op::Assign(Some(AssignState::Assigned)));
-                }
-                if assign.is_some()
-                    && ui
-                        .add_enabled(
-                            v.session.can_edit(Permission::Assign),
-                            Button::new("Unassign"),
-                        )
-                        .clicked()
-                {
-                    state.confirm = Some(Confirm::Unassign);
                 }
             }
         }
@@ -679,11 +701,12 @@ fn form(ui: &mut egui::Ui, v: &View, state: &mut DetailState, info: &DueInfo) ->
             );
             ui.add(
                 TextEdit::multiline(note)
+                    .margin(crate::ui::widgets::NOTE_MARGIN)
                     .hint_text("Reason")
                     .desired_rows(2)
                     .desired_width(f32::INFINITY),
             );
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let mut has = expected.is_some();
                 if ui.checkbox(&mut has, "Expected completion").changed() {
                     *expected = has.then_some(v.today);
@@ -722,7 +745,7 @@ fn date_stage_comment(
     max_stage: u32,
     salt: &str,
 ) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         date_picker(ui, date, salt);
         ComboBox::from_id_salt(("stage", salt))
             .selected_text(stage_label(rule, *stage))
@@ -734,6 +757,7 @@ fn date_stage_comment(
     });
     ui.add(
         TextEdit::multiline(comment)
+            .margin(crate::ui::widgets::NOTE_MARGIN)
             .hint_text("Comment (optional)")
             .desired_rows(2)
             .desired_width(f32::INFINITY),
@@ -772,12 +796,7 @@ fn confirm_row(ui: &mut egui::Ui, pal: &Palette, text: &str, yes: &str) -> Optio
 }
 
 fn section_title(ui: &mut egui::Ui, pal: &Palette, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .family(medium())
-            .size(15.0)
-            .color(pal.text),
-    );
+    ui.label(crate::ui::theme::subheading(text).color(pal.text));
     ui.add_space(2.0);
 }
 
@@ -1004,6 +1023,22 @@ fn details(
                                 .color(pal.yellow_fg),
                         );
                     }
+                    if r.unconfirmed
+                        && v.editing
+                        && ui
+                            .add_enabled(
+                                v.session.can_edit(Permission::Edit)
+                                    || v.session.can_edit(Permission::Import),
+                                Button::new(RichText::new("Confirm entry").color(pal.green_fg))
+                                    .fill(pal.green_bg),
+                            )
+                            .on_hover_text(
+                                "Confirm that this completion took place on the recorded date",
+                            )
+                            .clicked()
+                    {
+                        *op = Some(Op::ConfirmRecord(r.id.clone()));
+                    }
                     let editing_this = matches!(
                         &state.form,
                         DetailForm::EditRecord { id, .. } if *id == r.id
@@ -1087,7 +1122,8 @@ fn details(
 fn apply(cx: &mut Ctx, state: &mut DetailState, staff_id: &str, test_id: &str, op: Op) {
     let required = match &op {
         Op::Complete { .. } => Permission::Complete,
-        Op::Edit { .. } => Permission::Edit,
+        Op::ConfirmRecord(_) if cx.session.can_edit(Permission::Import) => Permission::Import,
+        Op::Edit { .. } | Op::ConfirmRecord(_) => Permission::Edit,
         Op::DeleteRecord(_) => Permission::Delete,
         Op::Delay { .. } | Op::DeleteDelay(_) => Permission::Delay,
         Op::Skip(_) => Permission::Skip,
@@ -1112,7 +1148,8 @@ fn apply(cx: &mut Ctx, state: &mut DetailState, staff_id: &str, test_id: &str, o
         Op::Due(None) => ("Due date cleared", false),
         // A changed assignment makes any open form stale.
         Op::Assign(Some(AssignState::Assigned)) => ("Assigned", true),
-        Op::Assign(Some(AssignState::Na)) => ("Marked N/A", true),
+        Op::ConfirmRecord(_) => ("Entry confirmed", false),
+        Op::Assign(Some(AssignState::Na)) => ("Unassigned", true),
         Op::Assign(None) => ("Unassigned", true),
     };
     let run = |d: &mut Data, a: &Actor| -> Result<(), OpError> {
@@ -1128,6 +1165,7 @@ fn apply(cx: &mut Ctx, state: &mut DetailState, staff_id: &str, test_id: &str, o
                 stage,
                 comment,
             } => ops::edit_record(d, a, &id, date, stage, &comment),
+            Op::ConfirmRecord(id) => ops::confirm_records(d, a, &[id]).map(drop),
             Op::DeleteRecord(id) => ops::delete_record(d, a, &id),
             Op::Delay { note, expected } => {
                 ops::add_delay_note(d, a, s, t, stage_for_delay(d, s, t), &note, expected).map(drop)

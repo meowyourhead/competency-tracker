@@ -163,11 +163,18 @@ enum Pick {
     Detail(Id, Id),
     Profile(Id),
     Section(Id),
+    EditSection(Id),
 }
 
-pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SummaryState) {
+pub(crate) fn show(
+    ui: &mut egui::Ui,
+    cx: &mut Ctx,
+    state: &mut SummaryState,
+    sections: &mut super::sections::SectionsState,
+) {
     let pal = cx.pal;
     let session: &Session = cx.session;
+    let editable = session.can_edit(crate::model::Permission::Sections);
     let data = session.data();
     if data.staff.is_empty() {
         empty_state(
@@ -193,17 +200,31 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SummaryState) {
         sort,
         ..
     } = state;
+    let guide_top = ui.cursor().top();
     filters(ui, pal, data, &all, filter);
+    crate::ui::guide::strip(
+        ui,
+        guide_top,
+        "Narrow the dashboard",
+        "Choose staff or status to update the counts and lists together.",
+    );
     ui.add_space(14.0);
     let shown: Vec<&DueItem> = all.iter().copied().filter(|i| filter.keeps(i)).collect();
     let mut pick = None;
+    let guide_top = ui.cursor().top();
     kpis(ui, pal, data, &shown, filter, soon_days);
+    crate::ui::guide::strip(
+        ui,
+        guide_top,
+        "Read the totals",
+        "Select a status total to focus on the people who need attention.",
+    );
     ui.add_space(GAP);
     let two = ui.available_width() >= TWO_COLUMNS_W;
     if two {
         ui.columns(2, |cols| {
             cols[0].spacing_mut().item_spacing.x = GAP;
-            if let Some(p) = sections_card(&mut cols[0], pal, data, &shown, filter) {
+            if let Some(p) = sections_card(&mut cols[0], pal, data, &shown, filter, editable) {
                 pick = Some(p);
             }
             if let Some(p) = actions_card(&mut cols[1], pal, &shown, tab, all_actions, soon_days) {
@@ -211,7 +232,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SummaryState) {
             }
         });
     } else {
-        if let Some(p) = sections_card(ui, pal, data, &shown, filter) {
+        if let Some(p) = sections_card(ui, pal, data, &shown, filter, editable) {
             pick = Some(p);
         }
         ui.add_space(GAP);
@@ -226,6 +247,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SummaryState) {
     match pick {
         Some(Pick::Detail(s, t)) => *cx.open_detail = Some((s, t)),
         Some(Pick::Profile(s)) => *cx.open_profile = Some(s),
+        Some(Pick::EditSection(s)) => sections.edit_section(data, s),
         Some(Pick::Section(s)) => *cx.open_section = Some(s),
         None => {}
     }
@@ -239,7 +261,7 @@ fn card<R>(
     side: impl FnOnce(&mut egui::Ui),
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    Frame::new()
+    let card = Frame::new()
         .fill(pal.card)
         .stroke(Stroke::new(1.0, pal.border))
         .corner_radius(12)
@@ -247,20 +269,29 @@ fn card<R>(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(title)
-                        .family(medium())
-                        .size(15.5)
-                        .color(pal.text),
-                );
+                ui.label(crate::ui::theme::subheading(title).color(pal.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), side);
             });
             ui.add_space(8.0);
             add(ui)
-        })
-        .inner
+        });
+    let (label, tip) = match title {
+        "By section" => (
+            "By section",
+            "Select a row to open its test grid. Right-click to rename a section if permitted.",
+        ),
+        "Needs action" => (
+            "Needs action",
+            "Switch between overdue and upcoming work. Select an entry to open its history.",
+        ),
+        _ => (
+            "Staff register",
+            "Search for a name, then select it to see their individual test systems.",
+        ),
+    };
+    super::guide::mark(ui, card.response.rect, label, tip);
+    card.inner
 }
-
 /// Section, staff member and assessment status; Clear filters when any is set.
 fn filters(ui: &mut egui::Ui, pal: &Palette, data: &Data, all: &[&DueItem], f: &mut SummaryFilter) {
     let sections: Vec<_> = data
@@ -466,7 +497,7 @@ fn kpi_cell(
             egui::pos2(x, rect.top() + 14.0),
             egui::Align2::LEFT_TOP,
             value,
-            FontId::new(32.0, serif()),
+            FontId::new(35.0, serif()),
             color,
         );
         p.text(
@@ -527,6 +558,7 @@ fn sections_card(
     data: &Data,
     items: &[&DueItem],
     f: &mut SummaryFilter,
+    editable: bool,
 ) -> Option<Pick> {
     let mut by: HashMap<&str, [usize; 4]> = HashMap::new();
     let mut current: HashMap<&str, usize> = HashMap::new();
@@ -570,7 +602,9 @@ fn sections_card(
                 let selected = f.section.as_deref() == Some(s.id.as_str());
                 let color = section_color(data, &s.id).unwrap_or(pal.muted);
                 let (row, go) = section_row(ui, pal, &s.name, color, name_w, counts, pct, selected);
-                if go.clicked() || row.clicked() {
+                if editable && super::sections::edit_menu(&row, "Edit section") {
+                    open = Some(Pick::EditSection(s.id.clone()));
+                } else if go.clicked() || row.clicked() {
                     open = Some(Pick::Section(s.id.clone()));
                 }
             }
@@ -1047,10 +1081,14 @@ fn register(
                         );
                     };
                     cell(ui, name_w, &mut |ui| {
-                        let name =
-                            Button::new(RichText::new(p.name).family(medium()).color(pal.text))
-                                .frame(false)
-                                .wrap_mode(egui::TextWrapMode::Truncate);
+                        let name = Button::new(
+                            RichText::new(p.name)
+                                .family(crate::ui::theme::text_serif())
+                                .size(15.)
+                                .color(pal.text),
+                        )
+                        .frame(false)
+                        .wrap_mode(egui::TextWrapMode::Truncate);
                         let resp = ui.add(name).on_hover_text(format!(
                             "{}{}\nOpen their competency record",
                             p.name,

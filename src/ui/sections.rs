@@ -1,10 +1,10 @@
 //! Sections page: one grid per lab section, staff (rows) × test systems
 //! (columns). Two views of the same grid:
 //!
-//! - **Next due**: each cell shows the next-due pill and the stage it's for.
+//! - **Next due**: each cell shows the date with its stage on hover.
 //! - **Completed**: like the master tracking workbook, each person gets one
 //!   line per stage (Initial, Semi-annual, and every Annual they have done)
-//!   with the date it was completed, then when the next one is due.
+//!   with dated pending stages repeated on the Next due line.
 //!
 //! People are listed in the section's default order (the workbook's) unless
 //! another sort is picked.
@@ -27,15 +27,13 @@ use crate::dates::fmt_date;
 use crate::model::{AssignState, Data, Id, Record, Rule, Section};
 use crate::ops;
 use crate::query::{distinct_titles, Index, StatusFilter};
-use crate::schedule::{
-    classify, next_due, stage_in, stage_label, stages_without, DueInfo, DueStatus,
-};
+use crate::schedule::{classify, next_due, stage_in, stage_label, DueInfo, DueStatus};
 use crate::session::Session;
 use crate::ui::app::{Ctx, Toast};
 use crate::ui::summary::Health;
-use crate::ui::theme::{medium, Palette};
+use crate::ui::theme::{medium, text_serif, Palette};
 use crate::ui::widgets::{
-    chip_select, due_pill_text, empty_state, rgb, search_box, segmented, status_colors,
+    chip_select, due_description, empty_state, rgb, search_box, segmented, status_colors,
     status_label, SEARCH_W, SECTION_TINT,
 };
 
@@ -164,11 +162,9 @@ enum CellView {
         delayed: bool,
         /// Every completion, oldest first.
         done: Vec<Done>,
-        /// Stages that don't apply: left out for this person, or not in the
-        /// test's rule.
-        na: Vec<u32>,
+        /// Upcoming stage in the shared grid's coordinate system.
+        pending: Option<u32>,
     },
-    Na,
     Unassigned,
 }
 
@@ -265,7 +261,11 @@ impl Editor {
             ui.add_space(8.);
             if manage {
                 ui.label("Name");
-                ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.name)
+                        .margin(crate::ui::widgets::FIELD_MARGIN)
+                        .desired_width(f32::INFINITY),
+                );
                 if let Some(color) = &mut self.color {
                     ui.horizontal(|ui| {
                         ui.label("Section colour");
@@ -278,11 +278,15 @@ impl Editor {
                             .rules
                             .iter()
                             .find(|r| Some(&r.id) == self.rule.as_ref())
-                            .map_or("Global", |r| r.name.as_str());
+                            .map_or(data.rule_for_test("").name.as_str(), |r| r.name.as_str());
                         egui::ComboBox::from_id_salt("test_rule")
                             .selected_text(label)
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.rule, None, "Global");
+                                ui.selectable_value(
+                                    &mut self.rule,
+                                    None,
+                                    &data.rule_for_test("").name,
+                                );
                                 for rule in &data.rules {
                                     if rule.id != data.default_rule_id {
                                         ui.selectable_value(
@@ -300,7 +304,7 @@ impl Editor {
             }
             if !section && assign {
                 ui.separator();
-                ui.strong("Personnel");
+                ui.label(crate::ui::theme::subheading("Personnel"));
                 ui.label("Unassigning keeps completed records.");
                 search_box(
                     ui,
@@ -318,7 +322,12 @@ impl Editor {
                     })
                     .collect();
                 people.sort_by_key(|p| {
-                    (!p.assignments.contains_key(&self.id), p.name.to_lowercase())
+                    (
+                        !p.assignments
+                            .get(&self.id)
+                            .is_some_and(|a| a.state == AssignState::Assigned),
+                        p.name.to_lowercase(),
+                    )
                 });
                 ScrollArea::vertical()
                     .max_height((ctx.viewport_rect().height() * 0.4).min(320.))
@@ -327,7 +336,11 @@ impl Editor {
                             ui.weak("No matching personnel");
                         }
                         for p in people {
-                            let old = p.assignments.get(&self.id).map(|a| a.state);
+                            let old = p
+                                .assignments
+                                .get(&self.id)
+                                .map(|a| a.state)
+                                .filter(|s| *s == AssignState::Assigned);
                             let mut choice = self.changes.get(&p.id).copied().unwrap_or(old);
                             ui.push_id(&p.id, |ui| {
                                 ui.horizontal(|ui| {
@@ -343,11 +356,6 @@ impl Editor {
                                                 } else {
                                                     "Unassigned"
                                                 },
-                                            );
-                                            ui.selectable_value(
-                                                &mut choice,
-                                                Some(AssignState::Na),
-                                                "N/A",
                                             );
                                             ui.selectable_value(
                                                 &mut choice,
@@ -535,7 +543,13 @@ fn build_grid(data: &Data, idx: &Index, section: &Section, today: NaiveDate) -> 
         .staff
         .iter()
         .filter(|s| s.status == crate::model::StaffStatus::Active)
-        .filter(|s| tests.iter().any(|t| s.assignments.contains_key(&t.id)))
+        .filter(|s| {
+            tests.iter().any(|t| {
+                s.assignments
+                    .get(&t.id)
+                    .is_some_and(|a| a.state == AssignState::Assigned)
+            })
+        })
         .collect();
     // The workbook's order; people it doesn't list follow by name.
     staff.sort_by_key(|s| {
@@ -576,18 +590,16 @@ fn build_grid(data: &Data, idx: &Index, section: &Section, today: NaiveDate) -> 
                             })
                             .collect();
                         done.sort_by_key(|d| (d.on, d.stage));
-                        let mut na = stages_without(&full, rule);
-                        na.extend(pair.skipped.iter().map(|s| at(*s)));
+                        let pending = info.due_on.map(|_| at(info.next_stage_index));
                         CellView::Due {
                             info,
                             status,
                             delayed,
                             done,
-                            na,
+                            pending,
                         }
                     }
-                    Some(AssignState::Na) => CellView::Na,
-                    None => CellView::Unassigned,
+                    Some(AssignState::Na) | None => CellView::Unassigned,
                 })
                 .collect();
             Row {
@@ -701,7 +713,12 @@ fn stage_lines(grid: &Grid, cols: &[usize], row: &Row) -> Vec<Line> {
     // several completions of the same stage).
     let mut need: BTreeMap<u32, usize> = (0..rule.stages.len() as u32).map(|k| (k, 1)).collect();
     for &c in cols {
-        if let CellView::Due { done, .. } = &row.cells[c] {
+        if let CellView::Due { done, pending, .. } = &row.cells[c] {
+            if let Some(stage) = pending {
+                let n = done.iter().filter(|d| d.stage == *stage).count() + 1;
+                let count = need.entry(*stage).or_default();
+                *count = (*count).max(n);
+            }
             for d in done {
                 let n = done.iter().filter(|x| x.stage == d.stage).count();
                 let slot = need.entry(d.stage).or_default();
@@ -771,13 +788,16 @@ fn apply_action(
     }
 }
 
-pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
-    let pal = cx.pal;
+pub(crate) fn show_editor(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
     if let Some(editor) = &mut state.editor {
         if editor.show(ui.ctx(), cx) {
             state.editor = None;
         }
     }
+}
+pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
+    let pal = cx.pal;
+    show_editor(ui, cx, state);
     let session: &Session = cx.session;
     let data = session.data();
     let sections: Vec<&Section> = data
@@ -797,6 +817,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
         Some(section.id.as_str())
     };
     state.refresh(session, cx.today, &sections);
+    let guide_top = ui.cursor().top();
     ui.horizontal_wrapped(|ui| {
         let scope = current;
         let cache = state.cache.as_ref().expect("refreshed above");
@@ -840,6 +861,12 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SectionsState) {
             state.clear_filters();
         }
     });
+    super::guide::strip(
+        ui,
+        guide_top,
+        "Filter assignments",
+        "Choose a person or status to focus the grid. Clear filters to restore everyone.",
+    );
     if state.section.as_deref() != Some(section.id.as_str()) {
         state.section = Some(section.id.clone());
     }
@@ -1026,7 +1053,7 @@ fn show_all(
     )
 }
 
-fn edit_menu(resp: &egui::Response, label: &str) -> bool {
+pub(crate) fn edit_menu(resp: &egui::Response, label: &str) -> bool {
     let mut edit = false;
     resp.context_menu(|ui| {
         if ui.button(label).clicked() {
@@ -1137,6 +1164,7 @@ fn filters(
     sort: &mut RowSort,
     view: &mut View,
 ) -> bool {
+    let guide_top = ui.cursor().top();
     let mut sorted = false;
     let titles: Vec<(String, String)> = distinct_titles(data)
         .into_iter()
@@ -1151,6 +1179,7 @@ fn filters(
         sorted = sort_select(ui, sort);
         view_switch(ui, pal, view);
     });
+    super::guide::strip(ui,guide_top,"Change the view","Next due shows deadlines. Completed shows each stage, with upcoming dates highlighted. Use Sort to reorder people.");
     sorted
 }
 
@@ -1290,7 +1319,7 @@ fn draw_grid(
         .map(|(group, first, end)| {
             let label = ui.painter().layout(
                 group.name.clone(),
-                FontId::new(12.5, medium()),
+                FontId::new(15., text_serif()),
                 pal.text,
                 (end - first) as f32 * COL_W - 34.,
             );
@@ -1331,6 +1360,8 @@ fn draw_grid(
     );
     let body = Rect::from_min_max(inner.min + Vec2::new(lay.frozen_w, head_h), inner.max);
 
+    super::guide::mark(ui,header,"Test systems","Click a heading to sort. Right-click to edit the test or manage its assignments if permitted.");
+    super::guide::mark(ui,body,"Open a competency","Select a date to record a completion, review imported dates or refresh a deadline. Select a blank cell to assign a test if permitted.");
     // The row under the pointer, lit across the names and the cells.
     let offset_key = ui.id().with(("grid_offset", section_id));
     let prev: Vec2 = ui.data(|d| d.get_temp(offset_key)).unwrap_or_default();
@@ -1566,7 +1597,7 @@ fn draw_grid(
                 top + BLOCK_PAD + LINE_H * 1.5,
             ),
         };
-        let g = one_line(&p, &row.name, FontId::new(13.5, medium()), pal.text, fit);
+        let g = one_line(&p, &row.name, FontId::new(15., text_serif()), pal.text, fit);
         p.galley(egui::pos2(x, name_y - g.size().y / 2.0), g, pal.text);
         if has_title {
             let g = one_line(&p, &row.title, FontId::proportional(11.5), pal.muted, fit);
@@ -1636,7 +1667,7 @@ fn one_line(
     p.layout_job(job)
 }
 
-/// A tinted pill with the due date (or `none` when there isn't one),
+/// A tinted date, blank if unscheduled,
 /// centred on (`cx`, `y`), `h` tall.
 #[allow(clippy::too_many_arguments)]
 fn pill(
@@ -1648,14 +1679,9 @@ fn pill(
     max_w: f32,
     info: &DueInfo,
     status: DueStatus,
-    delayed: bool,
-    none: &str,
 ) {
-    // Just the date: where it came from is in the tooltip.
-    let mut text = info.due_on.map_or_else(|| none.to_owned(), fmt_date);
-    if delayed {
-        text = format!("{} {text}", icon::PAUSE);
-    }
+    let Some(date) = info.due_on else { return };
+    let text = fmt_date(date);
     let (fill, fg) = status_colors(pal, status);
     let galley = p.layout_no_wrap(text, FontId::proportional(11.5), fg);
     let w = (galley.size().x + 16.0).min(max_w);
@@ -1669,8 +1695,8 @@ fn pill(
     );
 }
 
-/// One grid cell, painted in `rect`. Next due: pill over the stage it's for.
-/// Completed: a date (or what's next) on each stage line. N/A, or a faint "—"
+/// One grid cell, painted in `rect`. Next due: date only. Stage and source are on hover.
+/// Completed: a date (or what's next) on each stage line. A blank cell
 /// that offers "Assign" in edit mode.
 #[allow(clippy::too_many_arguments)]
 fn cell(
@@ -1703,63 +1729,29 @@ fn cell(
     let cx = rect.center().x;
     let max_w = COL_W - 20.0;
     let completed = lines.is_some();
-    // The first line of the cell: the middle of the row, or the first stage line.
-    let first_y = if completed {
-        rect.top() + BLOCK_PAD + LINE_H / 2.0
-    } else {
-        rect.center().y
-    };
-    let quiet = |p: &egui::Painter, text: &str, color: Color32| {
-        p.text(
-            egui::pos2(cx, first_y),
-            Align2::CENTER_CENTER,
-            text,
-            FontId::proportional(12.0),
-            color,
-        );
-    };
-    let mut tip = None;
-    match view {
+    let tip = match view {
         CellView::Due {
             info,
             status,
             delayed,
             ..
         } if !completed => {
-            pill(
-                &p,
-                pal,
-                cx,
-                rect.center().y - 7.0,
-                20.0,
-                max_w,
-                info,
-                *status,
-                *delayed,
-                "Initial pending",
-            );
-            p.text(
-                egui::pos2(cx, rect.center().y + 11.0),
-                Align2::CENTER_CENTER,
-                &info.next_stage_label,
-                FontId::proportional(11.0),
-                pal.muted,
-            );
-            tip = Some(format!(
+            pill(&p, pal, cx, rect.center().y, 21., max_w, info, *status);
+            format!(
                 "{}: {}\nNext: {}, {} ({})",
                 row.name,
                 test.1,
                 info.next_stage_label,
-                due_pill_text(info),
+                due_description(info, *delayed),
                 status_label(*status)
-            ));
+            )
         }
         CellView::Due {
             info,
             status,
             delayed,
             done,
-            na,
+            pending,
         } => {
             let lines = lines.unwrap_or_default();
             let line_y = |k: usize| rect.top() + BLOCK_PAD + (k as f32 + 0.5) * LINE_H;
@@ -1782,14 +1774,10 @@ fn cell(
                         FontId::proportional(12.5),
                         color,
                     );
-                } else if l.nth == 0 && na.contains(&stage) {
-                    p.text(
-                        at,
-                        Align2::CENTER_CENTER,
-                        "N/A",
-                        FontId::proportional(11.5),
-                        pal.muted.gamma_multiply(0.8),
-                    );
+                } else if *pending == Some(stage)
+                    && l.nth == done.iter().filter(|d| d.stage == stage).count()
+                {
+                    pill(&p, pal, cx, at.y, LINE_H - 2., max_w, info, *status);
                 }
             }
             // The next due date in a status pill, as in the Next due view,
@@ -1803,43 +1791,39 @@ fn cell(
                 max_w,
                 info,
                 *status,
-                *delayed,
-                "Not scheduled",
             );
             let mut text = Vec::new();
             for l in lines.iter().filter(|l| l.nth == 0) {
                 let Some(stage) = l.stage else { continue };
-                let mut any = false;
                 for d in done.iter().filter(|d| d.stage == stage) {
-                    any = true;
                     let mark = if d.unconfirmed { " (unconfirmed)" } else { "" };
                     text.push(format!("{}: {}{mark}", l.label, fmt_date(d.on)));
                 }
-                if !any && na.contains(&stage) {
-                    text.push(format!("{}: N/A", l.label));
+                if *pending == Some(stage) {
+                    text.push(format!(
+                        "{} due {}",
+                        l.label,
+                        due_description(info, *delayed)
+                    ));
                 }
             }
             text.push(format!(
                 "Next: {}, {} ({})",
                 info.next_stage_label,
-                due_pill_text(info),
+                due_description(info, *delayed),
                 status_label(*status)
             ));
-            tip = Some(format!("{}: {}\n{}", row.name, test.1, text.join("\n")));
+            format!("{}: {}\n{}", row.name, test.1, text.join("\n"))
         }
-        CellView::Na => quiet(&p, "N/A", pal.muted),
-        CellView::Unassigned => quiet(&p, "\u{2014}", pal.muted.gamma_multiply(0.45)),
-    }
+        CellView::Unassigned => "Unassigned".to_owned(),
+    };
     let name = format!("{} \u{b7} {}", row.name, test.1);
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, clickable, &name));
+    let resp = resp.on_hover_text(tip);
     if !clickable {
         return None;
     }
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let resp = match tip {
-        Some(t) => resp.on_hover_text(t),
-        None => resp,
-    };
     if let CellView::Unassigned = view {
         let mut assign = false;
         Popup::menu(&resp).show(|ui| {
@@ -1920,25 +1904,117 @@ mod tests {
         grid.rows[0].cells.clone()
     }
 
-    fn view(c: &CellView) -> (Vec<u32>, Vec<u32>) {
-        let CellView::Due { done, na, .. } = c else {
+    fn view(c: &CellView) -> (Vec<u32>, Option<u32>) {
+        let CellView::Due { done, pending, .. } = c else {
             panic!("assigned")
         };
-        (done.iter().map(|d| d.stage).collect(), na.clone())
+        (done.iter().map(|d| d.stage).collect(), *pending)
     }
 
     #[test]
-    fn a_rule_without_semi_annual_shows_it_as_na() {
+    fn combur10_imported_date_is_pending_on_semi_annual_and_next_due_lines() {
+        use crate::model::{DueOverride, OverrideSource};
+        let now = now_ts();
+        let initial = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
+        let due = NaiveDate::from_ymd_opt(2027, 1, 15).unwrap();
+        let mut data = Data::new_empty("test", now);
+        data.sections[0].tests.push(TestSystem {
+            id: "t".into(),
+            name: "Combur10".into(),
+            order: 0,
+            retired: false,
+            rule_id: None,
+        });
+        data.staff.push(Staff {
+            id: "p".into(),
+            name: "P".into(),
+            title: String::new(),
+            joined: None,
+            status: StaffStatus::Active,
+            assignments: [(
+                "t".into(),
+                Assignment {
+                    state: AssignState::Assigned,
+                    since: initial,
+                },
+            )]
+            .into(),
+        });
+        data.records.push(Record {
+            id: "r".into(),
+            staff_id: "p".into(),
+            test_id: "t".into(),
+            stage_index: 0,
+            stage_label: "Initial".into(),
+            completed_on: initial,
+            comment: String::new(),
+            by: "excel-import".into(),
+            at: now,
+            imported: true,
+            unconfirmed: false,
+        });
+        data.skipped.push(Skipped {
+            staff_id: "p".into(),
+            test_id: "t".into(),
+            stage_index: 1,
+            by: "excel-import".into(),
+            at: now,
+        });
+        data.due_overrides.push(DueOverride {
+            staff_id: "p".into(),
+            test_id: "t".into(),
+            source: OverrideSource::Excel,
+            target_stage: None,
+            due_on: due,
+            by: "excel-import".into(),
+            at: now,
+        });
+        let grid = build_grid(&data, &Index::build(&data), &data.sections[0], initial);
+        let row = &grid.rows[0];
+        let CellView::Due {
+            info,
+            pending,
+            done,
+            ..
+        } = &row.cells[0]
+        else {
+            panic!()
+        };
+        assert_eq!(info.due_on, Some(due));
+        assert_eq!(info.next_stage_label, "Semi-annual");
+        assert_eq!(*pending, Some(1));
+        assert_eq!(done.len(), 1);
+        let lines = stage_lines(&grid, &[0], row);
+        assert_eq!(lines[1].label, "Semi-annual");
+        assert_eq!(lines.last().unwrap().label, NEXT_DUE);
+        data.skipped[0].by = "user".into();
+        assert_eq!(
+            next_due(
+                &data.rules[0],
+                &Index::build(&data).pair("p", "t"),
+                &data.settings
+            )
+            .next_stage_index,
+            2
+        );
+    }
+
+    #[test]
+    fn annual_only_pending_date_uses_annual_line() {
         // Recorded under its own rule, or while it still had a Semi-annual.
         for annual_index in [1, 2] {
             let c = cells(annual_index, false);
-            assert_eq!(view(&c[1]), (vec![0, 2], vec![1]), "{annual_index}");
+            assert_eq!(
+                view(&c[1]),
+                (vec![0, 2], Some(annual_index + 2)),
+                "{annual_index}"
+            );
         }
     }
 
     #[test]
-    fn a_stage_left_out_for_a_person_is_na_too() {
-        assert_eq!(view(&cells(2, false)[0]).1, Vec::<u32>::new());
-        assert_eq!(view(&cells(2, true)[0]), (vec![0, 2], vec![1]));
+    fn skipped_stages_never_show_pending_dates() {
+        assert_eq!(view(&cells(2, false)[0]).1, Some(3));
+        assert_eq!(view(&cells(2, true)[0]), (vec![0, 2], Some(3)));
     }
 }

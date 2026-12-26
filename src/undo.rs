@@ -56,6 +56,10 @@ pub struct UndoEntry {
 }
 
 impl UndoEntry {
+    pub(crate) fn affects_access(&self) -> bool {
+        self.patch.contains_key("admin_accounts") || self.patch.contains_key("user_permissions")
+    }
+
     /// For a revert: the changes it reverted, latest first.
     pub fn reverted(&self) -> impl Iterator<Item = &UndoEntry> {
         self.restore.iter().rev()
@@ -81,7 +85,7 @@ macro_rules! lists {
 
 /// FNV-1a over the data's content, so a file edited outside the app is never
 /// "reverted" into nonsense.
-fn fingerprint(d: &Data) -> String {
+fn fingerprint(d: &Data, include_access: bool) -> String {
     let content = serde_json::to_vec(&(
         (&d.settings, &d.rules, &d.default_rule_id),
         (&d.sections, &d.staff, &d.records, &d.skipped),
@@ -93,11 +97,20 @@ fn fingerprint(d: &Data) -> String {
         ),
     ))
     .unwrap_or_default();
+    let access = if include_access {
+        serde_json::to_vec(&(&d.user_permissions, &d.admin_accounts)).unwrap_or_default()
+    } else {
+        vec![]
+    };
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in content {
+    for b in content.into_iter().chain(access) {
         h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
     }
-    format!("{h:016x}")
+    if include_access {
+        format!("2:{h:016x}")
+    } else {
+        format!("{h:016x}")
+    }
 }
 
 fn value<T: Serialize>(x: &T) -> Value {
@@ -206,6 +219,18 @@ fn step_back(before: &Data, data: &Data, by: &str, at: Ts) -> Option<UndoEntry> 
             FieldPatch::Whole(value(&before.default_rule_id)),
         );
     }
+    if before.user_permissions != data.user_permissions {
+        patch.insert(
+            "user_permissions".into(),
+            FieldPatch::Whole(value(&before.user_permissions)),
+        );
+    }
+    if before.admin_accounts != data.admin_accounts {
+        patch.insert(
+            "admin_accounts".into(),
+            FieldPatch::Whole(value(&before.admin_accounts)),
+        );
+    }
     if patch.is_empty() {
         return None;
     }
@@ -229,7 +254,7 @@ fn step_back(before: &Data, data: &Data, by: &str, at: Ts) -> Option<UndoEntry> 
         details,
         from,
         to: data.audit.len(),
-        after: fingerprint(data),
+        after: fingerprint(data, true),
         size,
         patch,
         restore: Vec::new(),
@@ -271,6 +296,9 @@ pub fn undo_revert(data: &mut Data, by: &str, now: Ts) -> Result<String, String>
 /// `audit[index]` takes, latest first; `None` when that change can no longer
 /// be reverted (too old, already reverted, or a revert itself).
 pub fn steps_back_to(data: &Data, index: usize) -> Option<usize> {
+    if data.audit.get(index)?.reverted {
+        return None;
+    }
     let k = data
         .undo
         .iter()
@@ -339,7 +367,7 @@ pub fn revert_steps(data: &mut Data, steps: usize, by: &str, now: Ts) -> Result<
 /// back in `d.undo` any changes the step restores. `d` may be left
 /// half-changed on `Err`: callers work on a copy.
 fn apply_step(d: &mut Data, mut entry: UndoEntry) -> Result<String, String> {
-    if fingerprint(d) != entry.after {
+    if fingerprint(d, entry.after.starts_with("2:")) != entry.after {
         return Err(
             "The data was changed outside this version of the app since then, so it can't be reverted safely"
                 .to_owned(),
@@ -361,6 +389,12 @@ fn apply_step(d: &mut Data, mut entry: UndoEntry) -> Result<String, String> {
     if let Some(FieldPatch::Whole(v)) = patch.remove("default_rule_id") {
         d.default_rule_id = serde_json::from_value(v).map_err(read)?;
     }
+    if let Some(FieldPatch::Whole(v)) = patch.remove("user_permissions") {
+        d.user_permissions = serde_json::from_value(v).map_err(read)?;
+    }
+    if let Some(FieldPatch::Whole(v)) = patch.remove("admin_accounts") {
+        d.admin_accounts = serde_json::from_value(v).map_err(read)?;
+    }
     if let Some(p) = patch.remove("audit") {
         let later = d.audit.split_off(entry.from.min(d.audit.len()));
         apply_list(&mut d.audit, p)?;
@@ -378,6 +412,9 @@ fn apply_step(d: &mut Data, mut entry: UndoEntry) -> Result<String, String> {
     d.undo.append(&mut entry.restore);
     Ok(what)
 }
+
+mod selective;
+pub use selective::{check_one, undo_one};
 
 /// A change in one line: its first detail, and how many more.
 pub fn summary(entry: &UndoEntry) -> String {
@@ -446,6 +483,53 @@ mod tests {
             assert_eq!(back, old, "{old:?} {new:?}");
         }
         assert!(diff_list(&[1, 2], &[1, 2]).is_none());
+    }
+
+    #[test]
+    fn selective_undo_survives_reload_and_chronological_rollback() {
+        let mut d = Data::new_empty("a", now());
+        let id = d.sections[0].id.clone();
+        step(&mut d, |d, a| ops::rename_section(d, a, &id, "A")).unwrap();
+        step(&mut d, |d, a| {
+            ops::set_section_color(d, a, &id, Some(0x345678))
+        })
+        .unwrap();
+        let both = content(&d);
+        undo_one(&mut d, 0, "a", now()).unwrap();
+        assert_eq!(d.sections[0].name, "Chemistry");
+        assert_eq!(d.sections[0].color, both.sections[0].color);
+        assert!(d.audit[0].reverted && !d.audit[1].reverted);
+        assert_eq!(steps_back_to(&d, 0), None);
+        d = serde_json::from_value(value(&d)).unwrap();
+        revert_latest(&mut d, "a", now()).unwrap();
+        assert_eq!(content(&d), both);
+        assert!(!d.audit[0].reverted);
+        undo_revert(&mut d, "a", now()).unwrap();
+        assert!(d.audit[0].reverted);
+        revert_steps(&mut d, 3, "a", now()).unwrap();
+        assert_eq!(d.sections[0].color, None);
+        assert_eq!(d.sections[0].name, "Chemistry");
+    }
+
+    #[test]
+    fn selective_undo_rejects_dependencies_atomically() {
+        let mut d = Data::new_empty("a", now());
+        let sec = d.sections[0].id.clone();
+        let t = step(&mut d, |d, a| ops::add_test(d, a, &sec, "Cobas")).unwrap();
+        let p = step(&mut d, |d, a| ops::add_staff(d, a, "Amy", "MT", None)).unwrap();
+        step(&mut d, |d, a| {
+            ops::set_assignment(d, a, &p, &t, Some(AssignState::Assigned))
+        })
+        .unwrap();
+        step(&mut d, |d, a| {
+            ops::add_completion(d, a, &p, &t, 0, ymd(1), "")
+        })
+        .unwrap();
+        let keep = d.clone();
+        for index in 0..3 {
+            assert!(undo_one(&mut d, index, "a", now()).is_err());
+            assert_eq!(d, keep);
+        }
     }
 
     #[test]

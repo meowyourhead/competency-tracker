@@ -265,7 +265,11 @@ fn merge_modal(ctx: &egui::Context, cx: &mut Ctx, state: &mut PersonnelState) {
             ui.add_space(4.0);
             for (i, s) in people.iter().enumerate() {
                 let records = data.records.iter().filter(|r| r.staff_id == s.id).count();
-                let tests = s.assignments.len();
+                let tests = s
+                    .assignments
+                    .values()
+                    .filter(|a| a.state == AssignState::Assigned)
+                    .count();
                 let selected = m.keep == i;
                 let stroke = if selected {
                     Stroke::new(1.5, pal.accent)
@@ -403,7 +407,11 @@ fn batch_delete_modal(ctx: &egui::Context, cx: &mut Ctx, state: &mut PersonnelSt
             ui.label("This deletes them and all their records. It can't be undone.");
             ui.add_space(8.0);
             ui.label(format!("Type {DELETE_WORD} to confirm"));
-            let field = ui.add(TextEdit::singleline(&mut d.text).desired_width(f32::INFINITY));
+            let field = ui.add(
+                TextEdit::singleline(&mut d.text)
+                    .margin(crate::ui::widgets::FIELD_MARGIN)
+                    .desired_width(f32::INFINITY),
+            );
             if d.fresh {
                 field.request_focus();
                 d.fresh = false;
@@ -530,7 +538,9 @@ fn list(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut PersonnelState) {
     let sums = &cache.as_ref().expect("refreshed above").2;
     let data = cx.session.data();
     let mut add_staff = false;
+    let guide_top = ui.cursor().top();
     filters(ui, pal, data, filter, editing, &mut add_staff);
+    crate::ui::guide::strip(ui,guide_top,"Find personnel","Filter the list by section, title or name. Switch staff status to review hidden or removed people.");
     if add_staff {
         state.editing = Some(StaffForm::new());
         return;
@@ -555,6 +565,12 @@ fn list(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut PersonnelState) {
         empty_state(ui, title, body);
         return;
     }
+    super::guide::mark(
+        ui,
+        egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 112.)),
+        "Personnel list",
+        "Open a name to see their profile. Use the checkboxes for group actions when available.",
+    );
     let mut batch = None;
     if !selected.is_empty() {
         batch = batch_bar(ui, pal, data, cx.session, tab, selected.len());
@@ -949,7 +965,7 @@ fn name_button(ui: &mut egui::Ui, pal: &Palette, name: &str, width: f32) -> egui
             egui::pos2(rect.left() + NAME_PAD, mid),
             egui::Align2::LEFT_CENTER,
             name,
-            FontId::new(body_size(ui), medium()),
+            FontId::new(15., crate::ui::theme::text_serif()),
             pal.text,
         );
         p.text(
@@ -988,7 +1004,14 @@ fn columns(ui: &egui::Ui, pal: &Palette, staff: &[&Staff], sums: &HashMap<Id, Su
     };
     let head = |t: &str| measure(head_text(t, false, false), FontId::proportional(HEAD_SIZE));
     let widest = |f: &dyn Fn(&Staff) -> f32| staff.iter().map(|s| f(s)).fold(0.0, f32::max);
-    let name = (widest(&|s| text(&s.name, medium())) + 2.0 * NAME_PAD + NAME_ARROW_W).ceil();
+    let name = (widest(&|s| {
+        measure(
+            s.name.clone(),
+            FontId::new(15., crate::ui::theme::text_serif()),
+        )
+    }) + 2.0 * NAME_PAD
+        + NAME_ARROW_W)
+        .ceil();
     let title = widest(&|s| text(&s.title, egui::FontFamily::Proportional)).max(head("Title"));
     let joined = text("28 Dec 2026", egui::FontFamily::Proportional).max(head("Joined"));
     let pill = widest(&|s| {
@@ -997,7 +1020,7 @@ fn columns(ui: &egui::Ui, pal: &Palette, staff: &[&Staff], sums: &HashMap<Id, Su
             .map_or(20.0, |(info, _)| {
                 ui.painter()
                     .layout_no_wrap(
-                        format!("{} {}", icon::PAUSE, due_pill_text(info)),
+                        due_pill_text(info),
                         egui::FontId::proportional(12.5),
                         pal.text,
                     )
@@ -1166,7 +1189,11 @@ fn delete_modal(ctx: &egui::Context, cx: &mut Ctx, state: &mut PersonnelState) {
             ));
             ui.add_space(8.0);
             ui.label(format!("Type {} to confirm", d.name));
-            let field = ui.add(TextEdit::singleline(&mut d.text).desired_width(f32::INFINITY));
+            let field = ui.add(
+                TextEdit::singleline(&mut d.text)
+                    .margin(crate::ui::widgets::FIELD_MARGIN)
+                    .desired_width(f32::INFINITY),
+            );
             if d.fresh {
                 field.request_focus();
                 d.fresh = false;

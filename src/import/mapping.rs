@@ -1219,9 +1219,7 @@ pub fn build_import(
         if unassigned.contains(&(*p, sec)) {
             continue;
         }
-        let state = if acc.is_na() {
-            AssignState::Na
-        } else if acc.any_date {
+        let state = if !acc.is_na() && acc.any_date {
             AssignState::Assigned
         } else {
             continue;
@@ -2509,7 +2507,7 @@ mod tests {
         let p = run(&sheets);
         assert!(p.data.skipped.is_empty());
         let t = test_id(&p, "Serology", "Test A");
-        assert_eq!(p.data.staff[0].assignments[&t].state, AssignState::Na);
+        assert!(!p.data.staff[0].assignments.contains_key(&t));
         assert!(p.data.notes.is_empty());
     }
 

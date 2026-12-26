@@ -94,6 +94,7 @@ pub(crate) fn show(
     {
         out.back = true;
     }
+    let guide_top = ui.cursor().top();
     ui.add_space(2.0);
     ui.horizontal(|ui| {
         heading(ui, &staff.name);
@@ -157,6 +158,7 @@ pub(crate) fn show(
     });
     ui.add_space(4.0);
 
+    super::guide::strip(ui,guide_top,"Personnel profile","Use status totals to filter assignments. Switch between table and card views, then open a test for details.");
     let shown = filtered(rows, st.filter);
     if shown.is_empty() {
         empty_state(ui, "Nothing here", "No tests have this status.");
@@ -287,7 +289,7 @@ fn next_up_line(
     // A very long name is shortened to fit beside "Next up" (in full on hover).
     let mut job = egui::text::LayoutJob::simple_singleline(
         r.test_name.clone(),
-        FontId::new(size, medium()),
+        FontId::new(15., crate::ui::theme::text_serif()),
         pal.text,
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width((avail - lead.size().x - 7.0).max(40.0));
@@ -365,7 +367,7 @@ const COL_GAP: f32 = 28.0;
 /// The table's Test column keeps at least this much room.
 const MIN_NAME_W: f32 = 160.0;
 
-/// The rows sorted by soonest due; undated after dated, N/A last.
+/// The rows sorted by soonest due; undated after dated, unassigned last.
 fn by_due<'a>(rows: &[&'a ProfileRow]) -> Vec<&'a ProfileRow> {
     let mut v = rows.to_vec();
     v.sort_by_key(|r| match &r.due {
@@ -406,7 +408,7 @@ fn table(
     let pill_col = widest(&|r| match &r.due {
         // Pill text, its padding, and room for the delay marker.
         Some((info, ..)) => text_w(&due_pill_text(info), 12.5) + 20.0 + 16.0,
-        None => text_w("N/A", body),
+        None => text_w("unassigned", body),
     })
     .max(text_w("Next due", 12.5) + 20.0);
     let name_widest = widest(&|r| text_w(&r.test_name, body) + pad).max(text_w("Test", 12.5));
@@ -480,7 +482,7 @@ fn table(
                                 if show_done {
                                     ui.label(RichText::new("\u{2014}").color(pal.muted));
                                 }
-                                ui.label(RichText::new("N/A").color(pal.muted));
+                                ui.label(RichText::new("unassigned").color(pal.muted));
                             }
                             Some((info, status, delayed)) => {
                                 if show_done {
@@ -569,7 +571,7 @@ fn card(ui: &mut egui::Ui, pal: &Palette, g: &[&ProfileRow]) -> Option<Id> {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         match &r.due {
                             None => {
-                                ui.label(RichText::new("N/A").color(pal.muted));
+                                ui.label(RichText::new("unassigned").color(pal.muted));
                             }
                             Some((info, status, delayed)) => {
                                 if due_pill(ui, pal, info, *status, *delayed).clicked() {
@@ -618,9 +620,9 @@ pub(crate) struct ProfileRow {
     pub color: Color32,
     pub test_id: Id,
     pub test_name: String,
-    /// `None` when the test is N/A for this person.
+    /// `None` when the test is unassigned for this person.
     pub due: Option<(DueInfo, DueStatus, bool)>,
-    /// The last completion; `None` for N/A and never-done tests.
+    /// The last completion; `None` for unassigned and never-done tests.
     pub last_done: Option<NaiveDate>,
 }
 
@@ -638,7 +640,7 @@ pub(crate) const STATUSES: [DueStatus; 4] = [
     DueStatus::NotStarted,
 ];
 
-/// Every live test the person has an assignment for (assigned or N/A), by
+/// Every live test the person has an assignment for (assigned or unassigned), by
 /// section order then test order.
 pub(crate) fn rows(data: &Data, staff: &Staff, today: NaiveDate) -> Vec<ProfileRow> {
     let idx = Index::build(data);
@@ -651,7 +653,11 @@ pub(crate) fn rows(data: &Data, staff: &Staff, today: NaiveDate) -> Vec<ProfileR
         let mut tests: Vec<_> = sec.tests.iter().filter(|t| !t.retired).collect();
         tests.sort_by_key(|t| t.order);
         for t in tests {
-            let Some(a) = staff.assignments.get(&t.id) else {
+            let Some(a) = staff
+                .assignments
+                .get(&t.id)
+                .filter(|a| a.state == AssignState::Assigned)
+            else {
                 continue;
             };
             let due = (a.state == AssignState::Assigned).then(|| {
@@ -835,7 +841,7 @@ mod tests {
         let d = data();
         let p = person(&[("t-a", Na), ("t-h", Na)]);
         let r = rows(&d, &p, today());
-        assert_eq!(r.len(), 2);
+        assert!(r.is_empty());
         assert_eq!(counts(&r), [0, 0, 0, 0]);
     }
 
@@ -850,6 +856,6 @@ mod tests {
             .map(|r| r.test_name.as_str())
             .collect();
         assert_eq!(over, ["A"]);
-        assert_eq!(filtered(&r, None).len(), 2);
+        assert_eq!(filtered(&r, None).len(), 1);
     }
 }

@@ -1,5 +1,5 @@
-//! Settings: a segmented control over six tabs: sections and test systems,
-//! schedule rules, general settings, import / export, the audit report and admins.
+//! Settings: a segmented control over seven tabs: sections and test systems,
+//! schedule rules, general settings, import / export, the audit report admins and appearance.
 //! Each tab lives in its own file under `settings/`. Every change needs edit
 //! mode; exports and "Open folder" work while viewing.
 
@@ -11,13 +11,14 @@ mod review;
 mod schedule;
 mod sections_tests;
 use crate::model::Permission;
+use crate::prefs::Theme;
 use egui::{Button, Frame, Margin, RichText, Stroke};
 
 use crate::model::Data;
 use crate::ops::{Actor, OpError};
 use crate::ui::app::{Ctx, Toast};
 use crate::ui::import_wizard::{self, ImportWizard};
-use crate::ui::theme::{medium, Palette};
+use crate::ui::theme::Palette;
 use crate::ui::widgets::segmented;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -29,16 +30,18 @@ pub(crate) enum SettingsTab {
     Import,
     Report,
     Admins,
+    Appearance,
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 6] = [
+    const ALL: [SettingsTab; 7] = [
         SettingsTab::Sections,
         SettingsTab::Schedule,
         SettingsTab::General,
         SettingsTab::Import,
         SettingsTab::Report,
         SettingsTab::Admins,
+        SettingsTab::Appearance,
     ];
 
     fn label(self) -> &'static str {
@@ -49,6 +52,7 @@ impl SettingsTab {
             SettingsTab::Import => "Import & export",
             SettingsTab::Report => "Audit report",
             SettingsTab::Admins => "Admins",
+            SettingsTab::Appearance => "Appearance",
         }
     }
 }
@@ -66,7 +70,7 @@ pub(crate) struct SettingsState {
     report: report::ReportTab,
 }
 
-pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SettingsState) {
+pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SettingsState, theme: &mut Theme) {
     if state.tab != SettingsTab::Admins || !cx.session.is_editing() {
         state.admins = Default::default();
     }
@@ -88,7 +92,29 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SettingsState) {
         }
         return;
     }
+    let guide_top = ui.cursor().top();
     tabs(ui, cx.pal, &mut state.tab);
+    crate::ui::guide::strip(ui,guide_top,"Settings tabs","Manage sections and schedules, preview reports, compare permissions in Admins or choose a theme in Appearance.");
+    let tip=match state.tab {
+        SettingsTab::Appearance=>"Select a style and a light or dark mode. This preference is saved locally.",
+        SettingsTab::Sections=>"Edit section names, add tests and select the schedule for each test.",
+        SettingsTab::Schedule=>"Edit the default rule or create a separate schedule. Save changes before refreshing dates.",
+        SettingsTab::Admins=>"Unlock admin mode to compare and change standard user permissions.",
+        SettingsTab::Report=>"Choose what to include. Open Preview report to check page layout before exporting.",
+        SettingsTab::Import=>"Import a workbook, review imported entries or export your records.",
+        SettingsTab::General=>"Review display and shared tracker preferences. Only authorised editors can change shared settings.",
+    };
+    super::guide::mark(
+        ui,
+        egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 150.)),
+        "Current settings",
+        tip,
+    );
+    if state.tab == SettingsTab::Appearance {
+        ui.add_space(14.);
+        appearance(ui, cx.pal, theme);
+        return;
+    }
     if !cx.session.is_editing() {
         ui.add_space(4.0);
         ui.label(
@@ -100,6 +126,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut SettingsState) {
         ui.label("Standard user permissions apply. Unlock full access in Admins.");
     }
     match state.tab {
+        SettingsTab::Appearance => unreachable!(),
         SettingsTab::Admins => admins::show(ui, cx, &mut state.admins),
         SettingsTab::Sections => sections_tests::show(ui, cx, &mut state.sections),
         SettingsTab::Schedule => schedule::show(ui, cx, &mut state.schedule),
@@ -135,12 +162,7 @@ pub(super) fn card<R>(
         .inner_margin(Margin::symmetric(18, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new(title)
-                    .family(medium())
-                    .size(15.5)
-                    .color(pal.text),
-            );
+            ui.label(crate::ui::theme::subheading(title).color(pal.text));
             ui.add_space(6.0);
             add(ui)
         })
@@ -173,4 +195,52 @@ pub(super) fn apply<R>(
     };
     cx.toasts.push(Toast::new(msg));
     None
+}
+
+fn appearance(ui: &mut egui::Ui, pal: &Palette, theme: &mut Theme) {
+    card(ui, pal, "Appearance", |ui| {
+        ui.label("Choose a theme for this computer. Use the sun or moon in the title bar to switch modes.");
+        ui.add_space(10.);
+        ui.horizontal_wrapped(|ui| {
+            for (base, name) in [
+                (Theme::Light, "Claude"),
+                (Theme::Glass, "Glass"),
+                (Theme::Gruvbox, "Gruvbox"),
+                (Theme::Catppuccin, "Catppuccin"),
+            ] {
+                let variant = if theme.dark() { base.toggle() } else { base };
+                let p = crate::ui::theme::palette(variant);
+                let selected = *theme == variant;
+                let response = ui.add(
+                    Button::new(RichText::new(name).color(p.text).size(16.))
+                        .min_size(egui::vec2(144., 84.))
+                        .fill(p.card)
+                        .stroke(Stroke::new(
+                            if selected { 2.5 } else { 1. },
+                            if selected { pal.accent } else { pal.border },
+                        )),
+                );
+                let center = response.rect.center();
+                for (i, color) in [p.sidebar, p.border, p.accent, p.text]
+                    .into_iter()
+                    .enumerate()
+                {
+                    ui.painter().circle_filled(
+                        center + egui::vec2(i as f32 * 16. - 24., 23.),
+                        5.,
+                        color,
+                    );
+                }
+                if response.clicked() {
+                    *theme = variant;
+                }
+            }
+        });
+        ui.add_space(10.);
+        if let Some(i) = segmented(ui, pal, theme.dark() as usize, &["Light", "Dark"]) {
+            if i != theme.dark() as usize {
+                *theme = theme.toggle();
+            }
+        }
+    });
 }

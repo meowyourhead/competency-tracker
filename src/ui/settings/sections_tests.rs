@@ -237,6 +237,7 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut SectionsTab) {
             let field = ui.add_enabled(
                 editing,
                 TextEdit::singleline(&mut st.new_section)
+                    .margin(crate::ui::widgets::FIELD_MARGIN)
                     .hint_text("New section name")
                     .desired_width(260.0),
             );
@@ -304,7 +305,15 @@ fn tests(
             .filter(|r| named.iter().any(|(id, _)| id == *r))
             .cloned();
         let picked = item_row(ui, pal, editing, st, &item, act, |ui, _, _| {
-            rule_combo(ui, editing, &t.id, &t.name, &current, &named)
+            rule_combo(
+                ui,
+                editing,
+                &t.id,
+                &t.name,
+                &current,
+                &named,
+                &data.rule_for_test("").name,
+            )
         });
         if let Some(rule) = picked {
             *act = Some(Act::SetRule(t.id.clone(), rule));
@@ -324,6 +333,7 @@ fn tests(
         let field = ui.add_enabled(
             editing,
             TextEdit::singleline(text)
+                .margin(crate::ui::widgets::FIELD_MARGIN)
                 .hint_text("New test system")
                 .desired_width(240.0),
         );
@@ -347,18 +357,23 @@ fn rule_combo(
     name: &str,
     current: &Option<Id>,
     named: &[(Id, String)],
+    default_name: &str,
 ) -> Option<Option<Id>> {
     let shown = current
         .as_ref()
         .and_then(|c| named.iter().find(|(id, _)| id == c))
-        .map_or("Global", |(_, n)| n.as_str());
+        .map_or(default_name, |(_, n)| n.as_str());
     let mut picked = None;
     ui.add_enabled_ui(editing, |ui| {
         ComboBox::from_id_salt(("test_rule", test_id))
             .selected_text(shown)
             .width(150.0)
             .show_ui(ui, |ui| {
-                if ui.selectable_label(current.is_none(), "Global").clicked() && current.is_some() {
+                if ui
+                    .selectable_label(current.is_none(), default_name)
+                    .clicked()
+                    && current.is_some()
+                {
                     picked = Some(None);
                 }
                 for (id, n) in named {
@@ -529,8 +544,9 @@ fn name_cell(
         let id = ui.make_persistent_id(("rename", &item.target));
         let resp = ui.add(
             TextEdit::singleline(&mut r.text)
+                .margin(crate::ui::widgets::FIELD_MARGIN)
                 .id(id)
-                .desired_width(ui.available_width() - 8.0),
+                .desired_width(ui.available_width() - crate::ui::widgets::FIELD_MARGIN.sum().x),
         );
         if r.fresh {
             r.fresh = false;

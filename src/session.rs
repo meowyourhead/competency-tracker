@@ -216,11 +216,27 @@ fn write_copy(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let path = folder.join(format!("{stem} - {label} {}.json", now.format("%H%M%S")));
-    fs::write(
-        &path,
-        serde_json::to_vec_pretty(data).map_err(io::Error::other)?,
-    )?;
-    Ok(path)
+    use std::io::Write;
+    let bytes = serde_json::to_vec_pretty(data).map_err(io::Error::other)?;
+    for n in 0u64.. {
+        let candidate = if n == 0 {
+            path.clone()
+        } else {
+            folder.join(format!(
+                "{stem} - {label} {}-{n}.json",
+                now.format("%H%M%S")
+            ))
+        };
+        match fs::File::create_new(&candidate) {
+            Ok(mut f) => {
+                f.write_all(&bytes)?;
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
 }
 
 impl Session {
@@ -502,20 +518,37 @@ impl Session {
 
     /// Reverts the latest change. Returns what it was. Editing only.
     pub fn revert_latest(&mut self, now: Ts) -> Result<String, String> {
-        if !self.is_editing() {
-            return Err("Start editing to make changes".into());
+        self.revert_steps(1, now)
+    }
+
+    fn check_rollback(&self, access: bool) -> Result<(), String> {
+        if !self.can_edit(crate::model::Permission::Rollback) {
+            return Err("History changes are restricted.".into());
         }
-        let user = self.me.user.clone();
-        let what = crate::undo::revert_latest(&mut self.data, &user, now)?;
+        if access && !self.is_admin() {
+            return Err("Only admins can reverse changes to accounts or permissions.".into());
+        }
+        Ok(())
+    }
+
+    pub fn undo_one(&mut self, index: usize, now: Ts) -> Result<String, String> {
+        let steps = crate::undo::steps_back_to(&self.data, index)
+            .ok_or("This action is no longer available.")?;
+        self.check_rollback(
+            crate::undo::latest(&self.data, steps)
+                .last()
+                .is_some_and(|u| u.affects_access()),
+        )?;
+        let what = crate::undo::undo_one(&mut self.data, index, &self.me.user, now)?;
         self.mark_dirty(now);
         Ok(what)
     }
 
     /// Undoes the latest revert. Returns what it was. Editing only.
     pub fn undo_revert(&mut self, now: Ts) -> Result<String, String> {
-        if !self.is_editing() {
-            return Err("Start editing to make changes".into());
-        }
+        self.check_rollback(
+            crate::undo::latest_revert(&self.data).is_some_and(|u| u.affects_access()),
+        )?;
         let user = self.me.user.clone();
         let what = crate::undo::undo_revert(&mut self.data, &user, now)?;
         self.mark_dirty(now);
@@ -525,9 +558,7 @@ impl Session {
     /// Reverts the latest `steps` changes, latest first, back to just before
     /// the oldest of them. Returns that oldest change. Editing only.
     pub fn revert_steps(&mut self, steps: usize, now: Ts) -> Result<String, String> {
-        if !self.is_editing() {
-            return Err("Start editing to make changes".into());
-        }
+        self.check_rollback(crate::undo::latest(&self.data, steps).any(|u| u.affects_access()))?;
         let user = self.me.user.clone();
         let what = crate::undo::revert_steps(&mut self.data, steps, &user, now)?;
         self.mark_dirty(now);
@@ -543,8 +574,7 @@ impl Session {
         if !self.is_editing() {
             return Err("Editing ended, so nothing was imported.".into());
         }
-        // The day's snapshot name is per user, so a same-day import would
-        // overwrite it: keep the current data in the archive first.
+        // Keep an explicit restore point in the archive before replacing the data.
         if !self.data.staff.is_empty() || !self.data.records.is_empty() {
             let name = self.file_name(now);
             if let Err(e) = write_copy(&self.dir.archive(), &self.data, &name, "pre-import", now) {
@@ -629,7 +659,7 @@ impl Session {
         self.leave(now, LeaveReason::Manual)
     }
 
-    /// Saves to today's named snapshot after checking we still own the lock.
+    /// Saves a timestamped snapshot after checking we still own the lock.
     /// If someone else owns it, the data goes to the conflicts folder instead
     /// and the session switches to Viewing (returns `Err`).
     pub fn save_now(&mut self, now: Ts) -> Result<PathBuf, String> {
@@ -654,7 +684,14 @@ impl Session {
         });
         let prev_at = std::mem::replace(&mut self.data.saved_at, stamp);
         let prev_by = std::mem::replace(&mut self.data.saved_by, self.me.user.clone());
-        match snapshot::save_snapshot(&self.dir, &self.data, &self.file_name(now)) {
+        // Use the monotonic saved_at stamp even for rapid consecutive saves.
+        let name = format!(
+            "{} - {} - {}.json",
+            crate::dates::fmt_date(stamp.date_naive()),
+            stamp.format("%H-%M-%S%.3f %z"),
+            snapshot::sanitize_user(&self.me.user)
+        );
+        match snapshot::save_snapshot(&self.dir, &self.data, &name) {
             Ok(path) => {
                 self.base_saved_at = Some(stamp);
                 // Our own file is now the newest: later polls need not parse it.
@@ -1081,7 +1118,12 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    const FILE: &str = "14 Nov 2026 - jtan.json";
+    fn saved_name(seconds: i64) -> String {
+        format!(
+            "14 Nov 2026 - {} - jtan.json",
+            at(seconds).format("%H-%M-%S%.3f %z")
+        )
+    }
 
     fn t0() -> Ts {
         DateTime::parse_from_rfc3339("2026-11-14T10:00:00+08:00").unwrap()
@@ -1153,6 +1195,28 @@ mod tests {
         let mut session = open(&dir, "tester", 1, &clock);
         assert!(!session.unlock_admin("invalid"));
         assert!(!session.is_admin());
+    }
+
+    #[test]
+    fn access_changes_cannot_be_reverted_by_a_standard_user() {
+        let (_t, dir, clock) = setup();
+        let mut s = open(&dir, "jtan", 1, &clock);
+        s.admin = true;
+        let mut allowed = s.data.user_permissions.clone();
+        allowed.insert(crate::model::Permission::Rollback);
+        assert!(s.set_user_permissions(at(1), allowed.clone()));
+        let pos = s.data.audit.len() - 1;
+        change(&mut s, at(2));
+        let keep = s.data.clone();
+        s.lock_admin();
+        assert!(s.undo_one(pos, at(3)).is_err());
+        assert!(s.revert_steps(2, at(3)).is_err());
+        assert_eq!(s.data, keep);
+        s.admin = true;
+        s.revert_steps(2, at(3)).unwrap();
+        assert_ne!(s.data.user_permissions, allowed);
+        s.undo_revert(at(4)).unwrap();
+        assert_eq!(s.data.user_permissions, allowed);
     }
 
     #[test]
@@ -1232,13 +1296,56 @@ mod tests {
     }
 
     #[test]
+    fn backup_copies_in_same_second_are_distinct() {
+        let temp = tempfile::tempdir().unwrap();
+        let copy = |name| {
+            write_copy(
+                temp.path(),
+                &with_staff(name),
+                "test.json",
+                "pre-import",
+                t0(),
+            )
+            .unwrap()
+        };
+        let first = copy("Ann");
+        let original = fs::read(&first).unwrap();
+        let second = copy("Bea");
+        assert_ne!(first, second);
+        assert_eq!(fs::read(first).unwrap(), original);
+    }
+
+    #[test]
+    fn repeated_saves_keep_both_files() {
+        let (_t, dir, clock) = setup();
+        let mut s = open(&dir, "jtan", 1, &clock);
+        change(&mut s, at(1));
+        let first = s.save_now(at(1)).unwrap();
+        let bytes = fs::read(&first).unwrap();
+        s.mutate(at(1), |d, _| d.settings.due_soon_days = 50)
+            .unwrap();
+        let second = s.save_now(at(1)).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read(first).unwrap(), bytes);
+        assert_eq!(
+            load_latest(&dir)
+                .unwrap()
+                .unwrap()
+                .data
+                .settings
+                .due_soon_days,
+            50
+        );
+    }
+
+    #[test]
     fn autosave_after_debounce_writes_named_file() {
         let (_t, dir, clock) = setup();
         let mut s = open(&dir, "jtan", 1, &clock);
         let rev = s.revision();
         change(&mut s, t0());
         assert!(s.revision() > rev);
-        let file = dir.snapshots().join(FILE);
+        let file = dir.snapshots().join(saved_name(3));
         assert!(!s.tick(at(2), clock.at(2)).contains(&SessionEvent::Saved));
         assert!(!file.exists());
         assert!(s.tick(at(3), clock.at(3)).contains(&SessionEvent::Saved));
@@ -1626,7 +1733,7 @@ mod tests {
         let ev = s.tick(at(13), clock.at(13));
         assert!(ev.contains(&SessionEvent::Saved), "{ev:?}");
         assert!(s.save_error().is_none());
-        assert!(dir.snapshots().join(FILE).exists());
+        assert!(dir.snapshots().join(saved_name(13)).exists());
     }
 
     #[test]
@@ -1663,7 +1770,7 @@ mod tests {
         let (_t, dir, clock) = setup();
         let mut s = open(&dir, "jtan", 1, &clock);
         s.on_exit(at(1)).unwrap();
-        assert!(dir.snapshots().join(FILE).exists());
+        assert!(dir.snapshots().join(saved_name(1)).exists());
         assert!(!dir.lock_path().exists());
         // A viewer's exit does nothing.
         let mut a = open(&dir, "agnes", 2, &clock);
@@ -1681,7 +1788,7 @@ mod tests {
         let mut s = open(&dir, "jtan", 1, &clock);
         s.stop_editing(at(1)).unwrap();
         assert_eq!(s.mode(), &Mode::Viewing { holder: None });
-        assert!(dir.snapshots().join(FILE).exists());
+        assert!(dir.snapshots().join(saved_name(1)).exists());
         assert!(!dir.lock_path().exists());
         assert!(s
             .tick(at(2), clock.at(2))
@@ -1752,8 +1859,7 @@ mod tests {
         let mut s = open(&dir, "jtan", 1, &clock);
         s.replace_data(at(1), with_staff("Ann")).unwrap();
         // Today's snapshot cannot be written (a folder is in its place).
-        let target = dir.snapshots().join(FILE);
-        fs::remove_file(&target).unwrap();
+        let target = dir.snapshots().join(saved_name(2));
         fs::create_dir(&target).unwrap();
         s.replace_data(at(2), with_staff("Bea"))
             .expect("replaced, so Ok; the save is retried");

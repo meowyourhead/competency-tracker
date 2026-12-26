@@ -216,24 +216,54 @@ pub fn delete_record(d: &mut Data, a: &Actor, record_id: &str) -> Res {
 /// Clears the `unconfirmed` flag. Unknown or already-confirmed ids are ignored; when
 /// nothing changes, nothing is audited. Returns the number of records confirmed.
 pub fn confirm_records(d: &mut Data, a: &Actor, ids: &[Id]) -> Res<usize> {
-    let mut n = 0;
+    let mut changed = Vec::new();
     for r in d
         .records
         .iter_mut()
         .filter(|r| r.unconfirmed && ids.contains(&r.id))
     {
         r.unconfirmed = false;
-        n += 1;
+        changed.push(r.id.clone());
     }
+    let n = changed.len();
     if n > 0 {
-        let s = if n == 1 { "" } else { "s" };
-        log(
-            d,
-            a,
-            "record.confirm",
-            format!("Confirmed {n} imported record{s}"),
-            &[],
-        );
+        d.review_ignored.retain(|id| !changed.contains(id));
+        if let [id] = changed.as_slice() {
+            let r = d
+                .records
+                .iter()
+                .find(|r| &r.id == id)
+                .expect("confirmed above");
+            let staff = r.staff_id.clone();
+            let test = r.test_id.clone();
+            let name = staff_name(d, &staff).unwrap_or_else(|_| staff.clone());
+            let (section, system) =
+                test_info(d, &test).unwrap_or_else(|_| (String::new(), test.clone()));
+            let text = format!(
+                "Confirmed {} for {name}, {system} on {}",
+                r.stage_label,
+                fmt_date(r.completed_on)
+            );
+            log(
+                d,
+                a,
+                "record.confirm",
+                text,
+                &[
+                    ("staff_id", &staff),
+                    ("test_id", &test),
+                    ("section_id", &section),
+                ],
+            );
+        } else {
+            log(
+                d,
+                a,
+                "record.confirm",
+                format!("Confirmed {n} imported records"),
+                &[],
+            );
+        }
     }
     Ok(n)
 }
@@ -762,22 +792,19 @@ pub fn set_assignment(
     let today = a.today();
     let s = d.staff_mut(staff_id).expect("checked above");
     let detail = match state {
-        Some(st) => {
-            if s.assignments.get(test_id).map(|x| x.state) != Some(st) {
+        Some(AssignState::Assigned) => {
+            if s.assignments.get(test_id).map(|x| x.state) != Some(AssignState::Assigned) {
                 s.assignments.insert(
                     test_id.into(),
                     Assignment {
-                        state: st,
+                        state: AssignState::Assigned,
                         since: today,
                     },
                 );
             }
-            match st {
-                AssignState::Assigned => format!("Assigned {test_name} to {name}"),
-                AssignState::Na => format!("Marked {test_name} not applicable for {name}"),
-            }
+            format!("Assigned {test_name} to {name}")
         }
-        None => {
+        Some(AssignState::Na) | None => {
             s.assignments.remove(test_id);
             format!("Removed {test_name} assignment for {name}")
         }

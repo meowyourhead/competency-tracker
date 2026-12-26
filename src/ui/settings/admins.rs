@@ -45,7 +45,11 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut AdminTab) {
         }
         ui.add_enabled_ui(cx.session.is_editing(), |ui| {
             ui.label("Admin password");
-            let field = ui.add(TextEdit::singleline(&mut st.password).password(true));
+            let field = ui.add(
+                TextEdit::singleline(&mut st.password)
+                    .margin(crate::ui::widgets::FIELD_MARGIN)
+                    .password(true),
+            );
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui
                 .add_enabled(!st.password.is_empty(), Button::new("Unlock admin mode"))
@@ -61,48 +65,74 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut AdminTab) {
             }
         });
     });
-    if !cx.session.is_admin() {
-        st.draft = None;
-        return;
-    }
+    let admin = cx.session.is_admin();
     let saved = &cx.session.data().user_permissions;
-    if st.draft.as_ref().is_none_or(|(base, _)| base != saved) {
+    if !admin || st.draft.as_ref().is_none_or(|(base, _)| base != saved) {
         st.draft = Some((saved.clone(), saved.clone()));
     }
     let (base, draft) = st.draft.as_mut().unwrap();
-    let save = card(ui, cx.pal, "Standard user permissions", |ui| {
-        ui.label("Choose what standard users can do in this tracker. Admins always have full access. Only admins can manage access.");
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("View only").clicked() {
-                draft.clear();
-            }
-            if ui.button("Restore defaults").clicked() {
-                *draft = default_permissions();
-            }
-            if ui.button("Allow all listed actions").clicked() {
-                *draft = Permission::ALL.iter().map(|(p, _)| *p).collect();
-            }
-        });
-        for &(p, label) in Permission::ALL {
-            let group = match p {
-                Permission::Complete => "Competencies",
-                Permission::Assign => "Personnel and assignments",
-                Permission::Export => "Exports",
-                Permission::Sections => "Shared settings and maintenance",
-                _ => "",
-            };
-            if !group.is_empty() {
-                ui.add_space(6.);
-                ui.strong(group);
-            }
-            let mut enabled = draft.contains(&p);
-            if ui.checkbox(&mut enabled, label).changed() {
-                if enabled {
-                    draft.insert(p);
-                } else {
-                    draft.remove(&p);
+    let save = card(ui, cx.pal, "Permissions", |ui| {
+        if admin {
+            ui.label("Choose what standard users can do in this tracker. Admins always have full access. Only admins can manage access.");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("View only").clicked() {
+                    draft.clear();
                 }
-            }
+                if ui.button("Restore defaults").clicked() {
+                    *draft = default_permissions();
+                }
+                if ui.button("Allow all listed actions").clicked() {
+                    *draft = Permission::ALL.iter().map(|(p, _)| *p).collect();
+                }
+            });
+        } else {
+            ui.label("Only admins can change permissions.");
+        }
+        ui.add_space(6.);
+        egui::Grid::new("permissions_matrix")
+            .num_columns(3)
+            .striped(true)
+            .spacing([22., 6.])
+            .min_row_height(26.)
+            .show(ui, |ui| {
+                ui.strong("Function");
+                ui.strong("Standard user");
+                ui.strong("Admin");
+                ui.end_row();
+                for &(p, label) in Permission::ALL {
+                    let mut enabled = draft.contains(&p);
+                    if !admin {
+                        ui.label(label);
+                        if enabled {
+                            ui.colored_label(cx.pal.green_fg, "Allowed");
+                        } else {
+                            ui.weak("Denied");
+                        }
+                        ui.colored_label(cx.pal.green_fg, "Allowed");
+                        ui.end_row();
+                        continue;
+                    }
+                    let name = ui.add(egui::Label::new(label).sense(egui::Sense::click()));
+                    let check = ui.checkbox(&mut enabled, "");
+                    check.labelled_by(name.id);
+                    if name.clicked() {
+                        enabled = !enabled;
+                    }
+                    if enabled {
+                        draft.insert(p);
+                    } else {
+                        draft.remove(&p);
+                    }
+                    ui.colored_label(cx.pal.green_fg, "Allowed");
+                    ui.end_row();
+                }
+                ui.label("Manage admin access and permissions");
+                ui.label("Denied");
+                ui.colored_label(cx.pal.green_fg, "Allowed");
+                ui.end_row();
+            });
+        if !admin {
+            return false;
         }
         ui.add_space(8.);
         ui.horizontal(|ui| {

@@ -1,6 +1,6 @@
 //! Settings → Schedule: one editor card per rule (the global rule first),
-//! with its stages, a live preview line, and Save / Revert. Named rules can
-//! be renamed and deleted; "New rule" copies the global rule.
+//! with its stages, a live preview line, and Save / Revert. All rules can
+//! be renamed. Only additional rules can be deleted.
 
 use crate::model::Permission;
 use std::collections::{HashMap, HashSet};
@@ -136,7 +136,7 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut ScheduleTab) {
         let draft = st.drafts.get_mut(&r.id).expect("synced above");
         let confirming = st.confirm_delete.as_deref() == Some(r.id.as_str());
         let title = if is_default {
-            "Global rule".to_owned()
+            format!("{} (default rule)", r.name)
         } else {
             r.name.clone()
         };
@@ -170,7 +170,7 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut ScheduleTab) {
     ui.add_space(6.0);
     ui.label(
         RichText::new(
-            "Assign a rule to specific tests in Sections & tests. Tests without one use Global.",
+            "Assign a rule to specific tests in Sections & tests. Tests without one use the default rule.",
         )
         .color(pal.muted),
     );
@@ -267,21 +267,21 @@ fn rule_card(
     confirming: bool,
 ) -> Option<Act> {
     let mut act = None;
-    if is_default {
-        ui.label(
-            RichText::new("Global \u{b7} used by every test without its own rule").color(pal.muted),
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Name");
+        ui.add_enabled(
+            editing,
+            TextEdit::singleline(&mut d.name)
+                .margin(crate::ui::widgets::FIELD_MARGIN)
+                .desired_width(220.0),
         );
-    } else {
-        ui.horizontal(|ui| {
-            ui.label("Name");
-            ui.add_enabled(
-                editing,
-                TextEdit::singleline(&mut d.name).desired_width(220.0),
-            );
-            let s = if used == 1 { "" } else { "s" };
-            ui.label(RichText::new(format!("Used by {used} test{s}")).color(pal.muted));
-        });
-    }
+        let usage = if is_default {
+            "Used by every test without its own rule".to_owned()
+        } else {
+            format!("Used by {used} test{}", if used == 1 { "" } else { "s" })
+        };
+        ui.label(RichText::new(usage).color(pal.muted));
+    });
     ui.add_space(4.0);
     let last = d.stages.len().saturating_sub(1);
     let mut remove = None;
@@ -290,6 +290,7 @@ fn rule_card(
             ui.horizontal(|ui| {
                 ui.add(
                     TextEdit::singleline(&mut s.label)
+                        .margin(crate::ui::widgets::FIELD_MARGIN)
                         .hint_text("Stage name")
                         .desired_width(160.0),
                 );
@@ -363,7 +364,7 @@ fn rule_card(
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format!(
-                    "Delete {}? Tests using it go back to Global.",
+                    "Delete {}? Tests using it go back to the default rule.",
                     d.base.name
                 ))
                 .color(pal.red_fg),

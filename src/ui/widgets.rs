@@ -33,12 +33,21 @@ pub fn status_colors(pal: &Palette, status: DueStatus) -> (Color32, Color32) {
     }
 }
 
-/// The text shown inside a due pill (without the delay marker).
+// Keep glyphs and the caret inside the largest rounded corners (Glass).
+pub const FIELD_MARGIN: egui::Margin = egui::Margin::symmetric(11, 6);
+pub const NOTE_MARGIN: egui::Margin = egui::Margin::symmetric(12, 9);
+
 pub fn due_pill_text(info: &DueInfo) -> String {
-    let mut text = info
-        .due_on
+    info.due_on
         .map(fmt_date)
-        .unwrap_or_else(|| "Initial pending".to_owned());
+        .unwrap_or_else(|| "Initial pending".to_owned())
+}
+
+pub fn due_description(info: &DueInfo, delayed: bool) -> String {
+    let mut text = due_pill_text(info);
+    if delayed {
+        text.push_str(" \u{b7} delayed");
+    }
     match info.source {
         DueSource::Excel => text.push_str(" \u{b7} from Excel"),
         DueSource::Manual => text.push_str(" \u{b7} manual"),
@@ -55,10 +64,7 @@ pub fn due_pill(
     status: DueStatus,
     delayed: bool,
 ) -> egui::Response {
-    let mut text = due_pill_text(info);
-    if delayed {
-        text = format!("{} {text}", icon::PAUSE);
-    }
+    let text = due_pill_text(info);
     let (fill, fg) = status_colors(pal, status);
     let galley = ui
         .painter()
@@ -72,7 +78,8 @@ pub fn due_pill(
     }
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &text));
     resp.on_hover_text(format!(
-        "Next: {} \u{b7} {}",
+        "Next: {} \u{b7} {} \u{b7} {}",
+        due_description(info, delayed),
         info.next_stage_label,
         status_label(status)
     ))
@@ -671,8 +678,8 @@ pub const SEARCH_W: f32 = 220.0;
 pub fn search_box(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> egui::Response {
     ui.add(
         TextEdit::singleline(text)
+            .margin(crate::ui::widgets::FIELD_MARGIN)
             .hint_text(format!("{}  {hint}", icon::MAGNIFYING_GLASS))
-            .margin(egui::vec2(10.0, 6.0))
             .desired_width(width),
     )
 }
@@ -948,7 +955,7 @@ pub fn nav_item(
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         if active {
-            p.rect_filled(rect, CornerRadius::same(8), pal.accent.gamma_multiply(0.16));
+            p.rect_filled(rect, CornerRadius::same(8), pal.accent.gamma_multiply(0.12));
         } else if resp.hovered() {
             p.rect_filled(rect, CornerRadius::same(8), pal.border);
         }
@@ -967,7 +974,7 @@ pub fn nav_item(
                 pos,
                 Align2::LEFT_CENTER,
                 label,
-                FontId::proportional(14.5),
+                FontId::new(16., crate::ui::theme::text_serif()),
                 pal.text,
             );
         }

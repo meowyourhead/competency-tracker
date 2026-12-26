@@ -61,6 +61,32 @@ fn key(staff_id: &str, test_id: &str) -> PairKey {
     (staff_id.to_string(), test_id.to_string())
 }
 
+/// An empty semi-annual row in a workbook can be imported as a skip
+/// beside an unlabelled next date. Keep that date on the first pending
+/// stage when only Initial is done. Explicit user skips still win.
+pub(crate) fn placeholder(
+    data: &Data,
+    skip: &Skipped,
+    due: Option<&DueOverride>,
+    records: &[&Record],
+) -> bool {
+    skip.by == crate::import::mapping::IMPORT_BY
+        && skip.stage_index == 1
+        && due.is_some_and(|o| {
+            o.source == OverrideSource::Excel
+                && o.target_stage.is_none()
+                && !records.is_empty()
+                && records
+                    .iter()
+                    .all(|r| r.stage_index == 0 && r.completed_on < o.due_on)
+        })
+        && data
+            .rule_for_test(&skip.test_id)
+            .stages
+            .get(1)
+            .is_some_and(|s| s.interval_months == Some(6))
+}
+
 /// Per-(staff, test) grouping of everything the schedule needs, built in one pass.
 pub struct Index<'a> {
     records: HashMap<PairKey, Vec<&'a Record>>,
@@ -80,18 +106,23 @@ impl<'a> Index<'a> {
                 .or_default()
                 .push(r);
         }
-        let mut skipped: HashMap<PairKey, Vec<u32>> = HashMap::new();
-        for s in &data.skipped {
-            skipped
-                .entry(key(&s.staff_id, &s.test_id))
-                .or_default()
-                .push(s.stage_index);
-        }
         let mut overrides: HashMap<PairKey, &'a DueOverride> = HashMap::new();
         for o in &data.due_overrides {
             let slot = overrides.entry(key(&o.staff_id, &o.test_id)).or_insert(o);
             if o.at >= slot.at {
                 *slot = o;
+            }
+        }
+        let mut skipped: HashMap<PairKey, Vec<u32>> = HashMap::new();
+        for skip in &data.skipped {
+            let k = key(&skip.staff_id, &skip.test_id);
+            if !placeholder(
+                data,
+                skip,
+                overrides.get(&k).copied(),
+                records.get(&k).map(Vec::as_slice).unwrap_or_default(),
+            ) {
+                skipped.entry(k).or_default().push(skip.stage_index);
             }
         }
         let mut delay_notes: HashMap<PairKey, Vec<&'a DelayNote>> = HashMap::new();

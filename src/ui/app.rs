@@ -94,9 +94,9 @@ fn title_bar_controls(
                 egui::Stroke::new(1.0, pal.border),
             );
             ui.add_space(8.0);
-            let (theme_icon, theme_label) = match theme {
-                Theme::Light => (icon::MOON, "Switch to dark mode"),
-                Theme::Dark => (icon::SUN, "Switch to light mode"),
+            let (theme_icon, theme_label) = match theme.dark() {
+                false => (icon::MOON, "Switch to dark mode"),
+                true => (icon::SUN, "Switch to light mode"),
             };
             clicks.toggle_theme = icon_button(ui, pal, theme_icon, theme_label).clicked();
             ui.add_space(8.0);
@@ -336,6 +336,7 @@ pub struct TrackerApp {
     search: String,
     open_detail: Option<(Id, Id)>,
     history: History,
+    tutorial: Option<usize>,
     /// The close was cleared (saved, or the user chose to quit anyway).
     allow_close: bool,
     animate: bool,
@@ -395,6 +396,7 @@ impl TrackerApp {
             search: String::new(),
             open_detail: None,
             history: History::default(),
+            tutorial: None,
             allow_close: false,
             animate: false,
             opening: None,
@@ -421,7 +423,7 @@ impl TrackerApp {
     }
 
     fn style(&mut self, ctx: &egui::Context) {
-        theme::install_fonts(ctx);
+        theme::install_theme_fonts(ctx, self.prefs.theme);
         theme::apply(ctx, self.prefs.theme);
         ctx.set_zoom_factor(self.prefs.scale());
         self.styled = true;
@@ -530,12 +532,15 @@ impl TrackerApp {
             _ => {}
         }
         self.toasts.retain(|t| t.until > inst);
-        let focus_search =
-            self.modal.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K));
+        let focus_search = self.modal.is_none()
+            && self.tutorial.is_none()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K));
         let pal = theme::palette(self.prefs.theme);
 
         let here = self.history.current.clone();
-        self.take_step(&ctx);
+        if self.tutorial.is_none() {
+            self.take_step(&ctx);
+        }
         let stepped = self.history.current != here;
 
         // The window's width in points: at a large display scale on a small
@@ -551,6 +556,10 @@ impl TrackerApp {
         let detail_w = ((total_w - width) * 0.5).clamp(DETAIL_MIN_W, DETAIL_MAX_W);
         let scale_before = self.prefs.display_scale;
         let view_before = self.prefs.profile_view;
+        let glass = theme::glass(self.prefs.theme);
+        if glass {
+            theme::glass_backdrop(ui, self.prefs.theme.dark());
+        }
         Panel::left("sidebar")
             .exact_size(width)
             .resizable(false)
@@ -560,10 +569,14 @@ impl TrackerApp {
                     .inner_margin(Margin::same(12)),
             )
             .show(ui, |ui| self.sidebar(ui, &pal));
+        if self.modal.is_some() {
+            self.tutorial = None;
+        }
+        super::guide::begin(&ctx, self.tutorial);
         let clicks = Panel::top("titlebar")
             .exact_size(TITLEBAR_H)
             .resizable(false)
-            .frame(Frame::new().fill(pal.bg))
+            .frame(Frame::new().fill(if glass { pal.card } else { pal.bg }))
             .show(ui, |ui| self.title_bar(ui, &pal, focus_search))
             .inner;
         if clicks.toggle_editing {
@@ -572,6 +585,7 @@ impl TrackerApp {
         if clicks.toggle_theme {
             self.toggle_theme(&ctx);
         }
+        let theme_before = self.prefs.theme;
         let pal = theme::palette(self.prefs.theme);
         overlays::banner(ui, &pal, &self.session);
         let today = now.date_naive();
@@ -605,12 +619,20 @@ impl TrackerApp {
                 detail::show(ui, &mut cx, &mut self.detail);
             });
         CentralPanel::default()
-            .frame(Frame::new().fill(pal.bg).inner_margin(Margin {
-                left: PAGE_MARGIN,
-                right: PAGE_MARGIN,
-                top: 8,
-                bottom: 28,
-            }))
+            .frame(
+                Frame::new()
+                    .fill(if glass {
+                        egui::Color32::TRANSPARENT
+                    } else {
+                        pal.bg
+                    })
+                    .inner_margin(Margin {
+                        left: PAGE_MARGIN,
+                        right: PAGE_MARGIN,
+                        top: 8,
+                        bottom: 28,
+                    }),
+            )
             .show(ui, |ui| {
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     let mut cx = Ctx {
@@ -627,11 +649,16 @@ impl TrackerApp {
                         updater: &mut self.updater,
                     };
                     match self.page {
-                        Page::Summary => summary::show(ui, &mut cx, &mut self.summary),
+                        Page::Summary => {
+                            sections::show_editor(ui, &mut cx, &mut self.sections);
+                            summary::show(ui, &mut cx, &mut self.summary, &mut self.sections);
+                        }
                         Page::Sections => sections::show(ui, &mut cx, &mut self.sections),
                         Page::Personnel => personnel::show(ui, &mut cx, &mut self.personnel),
                         Page::Audit => audit::show(ui, &mut cx, &mut self.audit),
-                        Page::Settings => settings::show(ui, &mut cx, &mut self.settings),
+                        Page::Settings => {
+                            settings::show(ui, &mut cx, &mut self.settings, &mut self.prefs.theme)
+                        }
                     }
                 });
             });
@@ -654,6 +681,12 @@ impl TrackerApp {
         } else {
             self.history.visit(place);
         }
+        if self.prefs.theme != theme_before {
+            theme::install_theme_fonts(&ctx, self.prefs.theme);
+            theme::apply(&ctx, self.prefs.theme);
+            self.save_prefs();
+            ctx.request_repaint();
+        }
         if self.prefs.display_scale != scale_before {
             // Takes effect from the next frame, laid out afresh at the new size.
             ctx.set_zoom_factor(self.prefs.scale());
@@ -661,6 +694,7 @@ impl TrackerApp {
         } else if self.prefs.profile_view != view_before {
             self.save_prefs();
         }
+        super::guide::finish(&ctx, self.page, &mut self.tutorial, &pal);
         self.show_modal(&ctx, &pal, now, inst);
         overlays::show_toasts(&ctx, &pal, &self.toasts);
         resize_edges(&ctx);
@@ -844,10 +878,7 @@ impl TrackerApp {
     }
 
     fn toggle_theme(&mut self, ctx: &egui::Context) {
-        self.prefs.theme = match self.prefs.theme {
-            Theme::Light => Theme::Dark,
-            Theme::Dark => Theme::Light,
-        };
+        self.prefs.theme = self.prefs.theme.toggle();
         theme::apply(ctx, self.prefs.theme);
         self.save_prefs();
     }
@@ -1000,6 +1031,7 @@ impl TrackerApp {
                 egui::pos2(search_left, rect.top()),
                 egui::pos2(right, rect.bottom()),
             );
+            super::guide::search(ui, bounds);
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(bounds)
@@ -1021,6 +1053,7 @@ impl TrackerApp {
                 .filter(|s| !s.retired)
                 .collect();
             if area.width() > 30. && !list.is_empty() {
+                super::guide::mark(ui,area,"Choose a section","Select All or a section. Scroll the wheel over this row for more sections. Right-click a section to edit it if permitted.");
                 let summary = self.page == Page::Summary;
                 let current = if summary {
                     self.summary.filter.section.as_deref()
@@ -1052,10 +1085,7 @@ impl TrackerApp {
                                     data,
                                     &list,
                                     current,
-                                    !summary
-                                        && self
-                                            .session
-                                            .can_edit(crate::model::Permission::Sections),
+                                    self.session.can_edit(crate::model::Permission::Sections),
                                     &mut edit,
                                 );
                             });
@@ -1122,6 +1152,11 @@ impl TrackerApp {
                 self.search.clear();
                 self.page = page;
             }
+        }
+        ui.add_space((ui.available_height() - 34.).max(0.));
+        if nav_item(ui, pal, icon::BOOK_OPEN, "Tutorial", false, compact).clicked() {
+            self.tutorial = Some(0);
+            self.search.clear();
         }
     }
 

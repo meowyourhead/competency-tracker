@@ -36,14 +36,14 @@ const fn hex(rgb: u32) -> Color32 {
 }
 
 pub fn palette(t: Theme) -> Palette {
-    match t {
-        Theme::Light => Palette {
+    let mut p = match t.dark() {
+        false => Palette {
             bg: hex(0xFAF9F5),
             sidebar: hex(0xF0EEE6),
             card: hex(0xFFFFFF),
-            border: hex(0xE8E6DC),
+            border: hex(0xE4E1D7),
             text: hex(0x1F1E1D),
-            muted: hex(0x73726C),
+            muted: hex(0x696861),
             accent: hex(0xC96442),
             green_bg: hex(0xE3EFE0),
             green_fg: hex(0x2F6B3A),
@@ -52,18 +52,18 @@ pub fn palette(t: Theme) -> Palette {
             red_bg: hex(0xF6DEDA),
             red_fg: hex(0x9B2C1F),
             grey_bg: hex(0xEDEBE4),
-            grey_fg: hex(0x73726C),
+            grey_fg: hex(0x696861),
             stage_first: hex(0x2E7D6B),
             stage_interval: hex(0x5457C2),
             stage_recurring: hex(0xB0731A),
         },
-        Theme::Dark => Palette {
+        true => Palette {
             bg: hex(0x262624),
             sidebar: hex(0x1F1E1D),
             card: hex(0x30302E),
-            border: hex(0x3E3E38),
+            border: hex(0x474640),
             text: hex(0xFAF9F5),
-            muted: hex(0xA6A39A),
+            muted: hex(0xB2AFA6),
             accent: hex(0xD97757),
             green_bg: hex(0x2C3B2D),
             green_fg: hex(0x9CCB9F),
@@ -72,12 +72,61 @@ pub fn palette(t: Theme) -> Palette {
             red_bg: hex(0x45292A),
             red_fg: hex(0xF0A69B),
             grey_bg: hex(0x3A3935),
-            grey_fg: hex(0xA6A39A),
+            grey_fg: hex(0xB2AFA6),
             stage_first: hex(0x62BFA9),
             stage_interval: hex(0x9A9CF0),
             stage_recurring: hex(0xE2A84F),
         },
+    };
+    let colors = match t {
+        Theme::Light | Theme::Dark => return p,
+        Theme::Catppuccin => [
+            0xEFF1F5, 0xE6E9EF, 0xFFFFFF, 0xCCD0DA, 0x4C4F69, 0x5C5F77, 0x8839EF,
+        ],
+        Theme::CatppuccinDark => [
+            0x1E1E2E, 0x181825, 0x313244, 0x45475A, 0xCDD6F4, 0xBAC2DE, 0xCBA6F7,
+        ],
+        Theme::Glass => [
+            0xF2F2F7, 0xE6EBF3, 0xFFFFFF, 0xD1D5DB, 0x141417, 0x60636B, 0x0066D6,
+        ],
+        Theme::GlassDark => [
+            0x090A0C, 0x121316, 0x1C1C1E, 0x38383A, 0xF5F5F7, 0xAEAEB2, 0x55AAFF,
+        ],
+        Theme::Gruvbox => [
+            0xFBF1C7, 0xEBDBB2, 0xF9F5D7, 0xBDAE93, 0x3C3836, 0x665C54, 0xAF3A03,
+        ],
+        Theme::GruvboxDark => [
+            0x282828, 0x1D2021, 0x3C3836, 0x665C54, 0xEBDBB2, 0xBDAE93, 0xFE8019,
+        ],
+    };
+    [p.bg, p.sidebar, p.card, p.border, p.text, p.muted, p.accent] = colors.map(hex);
+    match t {
+        Theme::Glass | Theme::GlassDark => {
+            p.card = p.card.gamma_multiply(if t.dark() { 0.78 } else { 0.71 });
+            p.sidebar = p.sidebar.gamma_multiply(0.63);
+            p.border = Color32::from_white_alpha(if t.dark() { 55 } else { 180 });
+        }
+        Theme::CatppuccinDark => {
+            p.green_fg = hex(0xA6E3A1);
+            p.red_fg = hex(0xF38BA8);
+            p.yellow_fg = hex(0xF9E2AF);
+            p.stage_first = hex(0x94E2D5);
+            p.stage_interval = hex(0xB4BEFE);
+            p.stage_recurring = hex(0xFAB387);
+        }
+        Theme::GruvboxDark => {
+            p.green_fg = hex(0xB8BB26);
+            p.red_fg = hex(0xFB4934);
+            p.yellow_fg = hex(0xFABD2F);
+            p.stage_first = hex(0x8EC07C);
+            p.stage_interval = hex(0x83A598);
+            p.stage_recurring = hex(0xFABD2F);
+        }
+        _ => {}
     }
+    p.grey_bg = p.sidebar;
+    p.grey_fg = p.muted;
+    p
 }
 
 /// The serif family used for page titles and headings.
@@ -90,12 +139,85 @@ pub fn medium() -> FontFamily {
     FontFamily::Name("medium".into())
 }
 
-/// Registers the fonts: Inter for proportional UI text, Inter Medium as
-/// `medium`, Source Serif 4 as `serif` (Semibold, headings) and `serif-regular`,
-/// and the Phosphor icons merged into the proportional family.
+/// Text cut for names and short labels at smaller sizes.
+pub fn text_serif() -> FontFamily {
+    FontFamily::Name("serif-text".into())
+}
+
+pub fn subheading(text: &str) -> RichText {
+    RichText::new(text).family(serif()).size(19.)
+}
+
+/// The optional personal-use archive stays beside the executable. Never
+/// bundle it in a build. Trial faces lack accents and most punctuation.
+fn add_tiempos(fonts: &mut FontDefinitions, path: &std::path::Path) -> Option<()> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    let mut zip = zip::ZipArchive::new(file).ok()?;
+    for (prefix, family) in [
+        ("TestTiemposHeadline-Medium-", serif()),
+        ("TestTiemposText-Medium-", text_serif()),
+    ] {
+        let name = zip
+            .file_names()
+            .flatten()
+            .find(|n| n.starts_with(prefix) && n.ends_with(".otf"))?
+            .into_owned();
+        let mut bytes = Vec::new();
+        zip.by_name(&name)
+            .ok()?
+            .take(2 * 1024 * 1024)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        let face = ttf_parser::Face::parse(&bytes, 0).ok()?;
+        face.glyph_bounding_box(face.glyph_index('A')?)?;
+        fonts.font_data.insert(
+            name.clone(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        fonts.families.get_mut(&family)?.insert(0, name);
+    }
+    Some(())
+}
+
+#[cfg(test)]
 pub fn install_fonts(ctx: &egui::Context) {
+    install_theme_fonts(ctx, Theme::Light);
+}
+
+pub fn install_theme_fonts(ctx: &egui::Context, theme: Theme) {
     let mut fonts = FontDefinitions::default();
     add_text_fonts(&mut fonts);
+    if let Ok(exe) = std::env::current_exe() {
+        let archive = exe.with_file_name("tiempos-font-family.zip");
+        #[cfg(debug_assertions)]
+        let archive = if archive.exists() {
+            archive
+        } else {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tiempos-font-family.zip")
+        };
+        let _ = add_tiempos(&mut fonts, &archive);
+    }
+    match theme {
+        Theme::Glass | Theme::GlassDark | Theme::Catppuccin | Theme::CatppuccinDark => {
+            let sans = fonts.families[&medium()].clone();
+            fonts.families.insert(serif(), sans.clone());
+            fonts.families.insert(text_serif(), sans);
+        }
+        Theme::Gruvbox | Theme::GruvboxDark => {
+            for family in [serif(), text_serif()] {
+                fonts
+                    .families
+                    .get_mut(&family)
+                    .unwrap()
+                    .retain(|n| !n.starts_with("TestTiempos"));
+            }
+        }
+        _ => {}
+    }
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
     ctx.set_fonts(fonts);
 }
@@ -147,23 +269,38 @@ fn add_text_fonts(fonts: &mut FontDefinitions) {
         .families
         .insert(serif(), with_fallback("SourceSerif4-Semibold"));
     fonts.families.insert(
-        FontFamily::Name("serif-regular".into()),
-        with_fallback("SourceSerif4-Regular"),
+        FontFamily::Name("report-serif".into()),
+        with_fallback("SourceSerif4-Semibold"),
     );
+    fonts
+        .families
+        .insert(text_serif(), with_fallback("SourceSerif4-Regular"));
 }
 /// Applies the palette and shapes for `t` and makes it the active theme.
 pub fn apply(ctx: &egui::Context, t: Theme) {
     let pal = palette(t);
-    let (egui_theme, mut v) = match t {
-        Theme::Light => (egui::Theme::Light, Visuals::light()),
-        Theme::Dark => (egui::Theme::Dark, Visuals::dark()),
+    let (egui_theme, mut v) = match t.dark() {
+        false => (egui::Theme::Light, Visuals::light()),
+        true => (egui::Theme::Dark, Visuals::dark()),
     };
-    let radius = CornerRadius::same(10);
+    let radius = CornerRadius::same(match t {
+        Theme::Glass | Theme::GlassDark => 15,
+        Theme::Gruvbox | Theme::GruvboxDark => 4,
+        _ => 10,
+    });
     let border = Stroke::new(1.0, pal.border);
-    let shadow_alpha = if t == Theme::Light { 22 } else { 90 };
+    let shadow_alpha = if t.dark() { 90 } else { 22 };
 
     v.panel_fill = pal.bg;
-    v.window_fill = pal.card;
+    v.window_fill = if glass(t) {
+        if t.dark() {
+            hex(0x192339)
+        } else {
+            hex(0xF6FAFF)
+        }
+    } else {
+        pal.card
+    };
     v.window_stroke = border;
     v.window_corner_radius = radius;
     v.menu_corner_radius = radius;
@@ -223,6 +360,8 @@ pub fn apply(ctx: &egui::Context, t: Theme) {
 
     ctx.style_mut_of(egui_theme, |s| {
         s.visuals = v;
+        s.text_styles
+            .insert(egui::TextStyle::Heading, egui::FontId::new(23., serif()));
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
         s.spacing.button_padding = egui::vec2(12.0, 6.0);
         s.spacing.window_margin = Margin::same(12);
@@ -232,7 +371,95 @@ pub fn apply(ctx: &egui::Context, t: Theme) {
     ctx.set_theme(egui_theme);
 }
 
-/// A page title: serif, 24 pt.
+/// A page title: serif, 26 pt.
 pub fn heading(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.label(RichText::new(text).family(serif()).size(24.0))
+    ui.label(RichText::new(text).family(serif()).size(26.0))
+}
+
+#[cfg(test)]
+#[test]
+fn local_serifs_keep_source_serif_as_fallback() {
+    let mut fonts = FontDefinitions::default();
+    add_text_fonts(&mut fonts);
+    assert_eq!(fonts.families[&serif()][0], "SourceSerif4-Semibold");
+    assert_eq!(fonts.families[&text_serif()][0], "SourceSerif4-Regular");
+    let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tiempos-font-family.zip");
+    if archive.is_file() {
+        add_tiempos(&mut fonts, &archive).expect("read Tiempos faces");
+        for (family, prefix) in [
+            (serif(), "TestTiemposHeadline"),
+            (text_serif(), "TestTiemposText"),
+        ] {
+            let faces = &fonts.families[&family];
+            assert!(faces[0].starts_with(prefix));
+            assert!(faces[1].starts_with("SourceSerif4"));
+        }
+    }
+}
+
+pub fn glass(t: Theme) -> bool {
+    matches!(t, Theme::Glass | Theme::GlassDark)
+}
+
+/// Blur the underlying coloured layers once per mode. Using a small
+/// texture keeps this identical on the software and GPU renderers.
+pub fn glass_backdrop(ui: &egui::Ui, dark: bool) {
+    const W: usize = 160;
+    const H: usize = 100;
+    let key = egui::Id::new(("glass_backdrop", dark));
+    let cached = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(key));
+    let texture = cached.unwrap_or_else(|| {
+        let colors = if dark {
+            [0x121C36, 0x155986, 0x472E74, 0x174957, 0x242C5D]
+        } else {
+            [0xD9E7FE, 0x8AD6F2, 0xCBACFF, 0x9FE9DF, 0xACC4FF]
+        };
+        let mut pixels = vec![hex(colors[0]); W * H];
+        for (cx, cy, r, c) in [
+            (7, 20, 31, 1),
+            (134, 12, 40, 2),
+            (102, 90, 35, 3),
+            (54, 65, 27, 4),
+        ] {
+            for (i, p) in pixels.iter_mut().enumerate() {
+                if ((i % W) as i32 - cx).pow(2) + ((i / W) as i32 - cy).pow(2) < r * r {
+                    *p = hex(colors[c]);
+                }
+            }
+        }
+        let mut out = pixels.clone();
+        for stride in [1, W, 1, W, 1, W] {
+            for (i, p) in out.iter_mut().enumerate() {
+                let mut rgb = [0u32; 3];
+                let pos = if stride == 1 { i % W } else { i / W };
+                let limit = if stride == 1 { W } else { H };
+                for k in -11isize..=11 {
+                    let j = pos.saturating_add_signed(k).min(limit - 1);
+                    let src = pixels[i - pos * stride + j * stride];
+                    for ch in 0..3 {
+                        rgb[ch] += u32::from(src[ch]);
+                    }
+                }
+                *p = Color32::from_rgb(
+                    (rgb[0] / 23) as u8,
+                    (rgb[1] / 23) as u8,
+                    (rgb[2] / 23) as u8,
+                );
+            }
+            std::mem::swap(&mut out, &mut pixels);
+        }
+        let tex = ui.ctx().load_texture(
+            "glass",
+            egui::ColorImage::new([W, H], pixels),
+            egui::TextureOptions::LINEAR,
+        );
+        ui.ctx().data_mut(|d| d.insert_temp(key, tex.clone()));
+        tex
+    });
+    ui.painter().image(
+        texture.id(),
+        ui.max_rect(),
+        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+        Color32::WHITE,
+    );
 }

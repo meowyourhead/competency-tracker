@@ -130,9 +130,17 @@ fn group_card(
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label("Name");
-                ui.add(TextEdit::singleline(&mut g.name).desired_width(200.0));
+                ui.add(
+                    TextEdit::singleline(&mut g.name)
+                        .margin(crate::ui::widgets::FIELD_MARGIN)
+                        .desired_width(200.0),
+                );
                 ui.label("Title");
-                ui.add(TextEdit::singleline(&mut g.title).desired_width(140.0));
+                ui.add(
+                    TextEdit::singleline(&mut g.title)
+                        .margin(crate::ui::widgets::FIELD_MARGIN)
+                        .desired_width(140.0),
+                );
                 ui.label("Joined");
                 match &mut g.joined {
                     Some(d) => {

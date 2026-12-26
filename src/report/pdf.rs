@@ -25,11 +25,24 @@ use super::{tint_rgb, Block, Cell, Document, Part, Sheet, Table, Tinted, STANDIN
 const PAGE_W: f32 = 841.89;
 const PAGE_H: f32 = 595.28;
 const MARGIN: f32 = 34.0;
-const WIDTH: f32 = PAGE_W - 2.0 * MARGIN;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Print {
+    pub portrait: bool,
+    pub percent: u16,
+}
+impl Default for Print {
+    fn default() -> Self {
+        Self {
+            portrait: false,
+            percent: 100,
+        }
+    }
+}
 
 const INK: u32 = 0x1F1E1D;
 const MUTED: u32 = 0x73726C;
-pub(crate) const RULE: u32 = 0xD9D6CC;
+const RULE: u32 = 0xD9D6CC;
 const HEAD: u32 = 0xF0EEE6;
 
 const PAD: f32 = 3.0;
@@ -335,17 +348,19 @@ impl Layout<'_> {
                         if other.part == s.part {
                             continue;
                         }
-                        self.room(14.0);
-                        let top = self.y;
                         let (name, what) = (other.part.label(), other.part.about());
-                        self.line(MARGIN, top, Face::Medium, 9.0, INK, name);
-                        self.line(MARGIN + 120.0, top, Face::Regular, 9.0, MUTED, what);
+                        let lines = self.fonts.wrap(Face::Regular, 9., what, self.width - 150.);
+                        self.room(lines.len() as f32 * 14.);
+                        self.line(MARGIN, self.y, Face::Medium, 9., INK, name);
                         self.step(Step::PageOf {
                             sheet: i,
-                            right: MARGIN + self.width.min(520.0),
-                            y: top + 8.7,
+                            right: MARGIN + self.width,
+                            y: self.y + 8.7,
                         });
-                        self.y += 14.0;
+                        for l in lines {
+                            self.line(MARGIN + 120., self.y, Face::Regular, 9., MUTED, &l);
+                            self.y += 14.;
+                        }
                     }
                     self.y += 4.0;
                 }
@@ -359,7 +374,7 @@ impl Layout<'_> {
                             ("Signature", 50.0, 190.0),
                             ("Date", 28.0, 110.0),
                         ] {
-                            let w = w * ((self.width - 174.0) / 490.0).min(1.0);
+                            let w = w * ((self.width - 174.) / 490.).min(1.);
                             self.line(x, top, Face::Regular, 9.0, MUTED, label);
                             self.step(Step::Line {
                                 x: x + gap,
@@ -397,8 +412,8 @@ impl Layout<'_> {
 
     fn table(&mut self, t: &Table) {
         let total: f64 = t.heads.iter().map(|(_, w)| w).sum();
-        let split_at = SPLIT_AT * f64::from(self.width / WIDTH);
-        if !t.split || total <= split_at {
+        let limit = SPLIT_AT * f64::from(self.width / (PAGE_W - 2. * MARGIN));
+        if !t.split || total <= limit {
             // A grouped table's first column is its bands.
             let first = usize::from(t.grouped);
             self.columns(t, &(first..t.heads.len()).collect::<Vec<_>>());
@@ -408,7 +423,7 @@ impl Layout<'_> {
         let mut lot = vec![0];
         let mut used = t.heads[0].1;
         for c in 1..t.heads.len() {
-            if used + t.heads[c].1 > split_at && lot.len() > 1 {
+            if used + t.heads[c].1 > limit && lot.len() > 1 {
                 self.columns(t, &lot);
                 lot.truncate(1);
                 used = t.heads[0].1;
@@ -676,7 +691,7 @@ fn draw_text(
     }
 }
 
-fn draw(s: &mut Surface, fonts: &Fonts, step: &Step) {
+fn draw(s: &mut Surface, fonts: &Fonts, step: &Step, starts: &[usize]) {
     match step {
         Step::Box {
             x,
@@ -714,7 +729,11 @@ fn draw(s: &mut Surface, fonts: &Fonts, step: &Step) {
             color,
             text,
         } => draw_text(s, fonts, (*x, *y), *face, *size, *color, text),
-        Step::PageOf { .. } => unreachable!("resolved during pagination"),
+        Step::PageOf { sheet, right, y } => {
+            let n = (starts[*sheet] + 1).to_string();
+            let x = right - fonts.width(Face::Regular, 9.0, &n);
+            draw_text(s, fonts, (x, *y), Face::Regular, 9.0, INK, &n);
+        }
     }
 }
 
@@ -745,97 +764,95 @@ fn letters(doc: &Document) -> BTreeSet<char> {
     out
 }
 
-/// The finished file's bytes and how many pages it has.
-
-/// Final drawing instructions shared by the preview and PDF writer.
-/// Coordinates are in unscaled points, including the page dimensions.
-pub(crate) struct Pages {
+/// Shared by the on-screen proof and PDF writer, including pagination.
+pub(crate) struct Proof {
     pub width: f32,
     pub height: f32,
+    pub scale: f32,
     pub pages: Vec<Vec<Step>>,
-    scale: f32,
-    fonts: Fonts,
-    outline: Vec<Part>,
-    author: String,
     starts: Vec<usize>,
+    bookmarks: Vec<String>,
+    author: String,
+    fonts: Fonts,
 }
+pub(super) fn prepare(doc: &Document, print: Print) -> Result<Proof, String> {
+    let (w, h) = if print.portrait {
+        (PAGE_H, PAGE_W)
+    } else {
+        (PAGE_W, PAGE_H)
+    };
+    let scale = f32::from(print.percent.clamp(70, 125)) / 100.;
+    let (width, height) = (w / scale, h / scale);
+    let fonts = Fonts::load(&letters(doc))?;
+    let mut l = Layout {
+        width: width - 2. * MARGIN,
+        bottom: height - 44.,
+        fonts: &fonts,
+        pages: Vec::new(),
+        starts: Vec::new(),
+        y: MARGIN,
+    };
+    for s in &doc.sheets {
+        l.sheet(doc, s);
+    }
+    let Layout { pages, starts, .. } = l;
 
-impl Pages {
-    pub(super) fn new(doc: &Document, portrait: bool, percent: u16) -> Result<Self, String> {
-        let scale = f32::from(percent) / 100.0;
-        let (w, h) = if portrait {
-            (PAGE_H, PAGE_W)
-        } else {
-            (PAGE_W, PAGE_H)
-        };
-        let (width, height) = (w / scale, h / scale);
-        let fonts = Fonts::load(&letters(doc))?;
-        let mut l = Layout {
-            fonts: &fonts,
-            width: width - 2.0 * MARGIN,
-            bottom: height - 44.0,
-            pages: Vec::new(),
-            starts: Vec::new(),
-            y: MARGIN,
-        };
-        for s in &doc.sheets {
-            l.sheet(doc, s);
-        }
-        let Layout { pages, starts, .. } = l;
-
-        let count = pages.len();
-        let mut ready = Vec::with_capacity(count);
-        for (n, (mut steps, sheet)) in pages.into_iter().enumerate() {
-            for step in &mut steps {
-                if let Step::PageOf { sheet, right, y } = *step {
-                    let text = (starts[sheet] + 1).to_string();
-                    *step = Step::Text {
-                        x: right - fonts.width(Face::Regular, 9.0, &text),
-                        y,
-                        face: Face::Regular,
-                        size: 9.0,
-                        color: INK,
-                        text,
-                    };
-                }
-            }
-            let mut foot = |x, y, text: String| {
-                steps.push(Step::Text {
-                    x,
+    let count = pages.len();
+    let mut output = Vec::with_capacity(count);
+    for (n, (mut steps, sheet)) in pages.into_iter().enumerate() {
+        for step in &mut steps {
+            if let Step::PageOf { sheet, right, y } = *step {
+                let text = (starts[sheet] + 1).to_string();
+                *step = Step::Text {
+                    x: right - fonts.width(Face::Regular, 9., &text),
                     y,
                     face: Face::Regular,
-                    size: 7.5,
-                    color: MUTED,
+                    size: 9.,
+                    color: INK,
                     text,
-                })
-            };
-            let name = doc.sheets[sheet].part.label();
-            let mid = (width - fonts.width(Face::Regular, 7.5, name)) / 2.0;
-            let stamp = fonts.wrap(Face::Regular, 7.5, &doc.stamp, mid - MARGIN - 8.0);
-            for (i, line) in stamp.into_iter().take(3).enumerate() {
-                foot(MARGIN, height - 30.0 + i as f32 * 10.0, line);
+                };
             }
-            foot(mid, height - 24.0, name.to_owned());
-            let number = format!("Page {} of {count}", n + 1);
-            foot(
-                width - MARGIN - fonts.width(Face::Regular, 7.5, &number),
-                height - 24.0,
-                number,
-            );
-            ready.push(steps);
         }
-        Ok(Self {
-            width,
-            height,
-            scale,
-            fonts,
-            pages: ready,
-            starts,
-            outline: doc.sheets.iter().map(|s| s.part).collect(),
-            author: doc.author.clone(),
-        })
+        let name = doc.sheets[sheet].part.label();
+        let number = format!("Page {} of {count}", n + 1);
+        let mid = (width - fonts.width(Face::Regular, 7.5, name)) / 2.;
+        let right = width - MARGIN - fonts.width(Face::Regular, 7.5, &number);
+        let mut stamp = doc.stamp.clone();
+        while fonts.width(Face::Regular, 7.5, &stamp) > mid - MARGIN - 6. && !stamp.is_empty() {
+            stamp.pop();
+        }
+        for (x, text) in [(MARGIN, stamp), (mid, name.to_owned()), (right, number)] {
+            steps.push(Step::Text {
+                x,
+                y: height - 24.,
+                face: Face::Regular,
+                size: 7.5,
+                color: MUTED,
+                text,
+            });
+        }
+        output.push(steps);
     }
+    Ok(Proof {
+        width,
+        height,
+        scale,
+        pages: output,
+        starts,
+        bookmarks: doc
+            .sheets
+            .iter()
+            .map(|s| s.part.label().to_owned())
+            .collect(),
+        author: doc.author.clone(),
+        fonts,
+    })
+}
 
+impl Proof {
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        std::fs::write(path, self.bytes()?).map_err(|e| e.to_string())
+    }
     fn bytes(&self) -> Result<Vec<u8>, String> {
         let mut pdf = krilla::Document::new();
         for steps in &self.pages {
@@ -845,16 +862,16 @@ impl Pages {
             let mut s = page.surface();
             s.push_transform(&krilla::geom::Transform::from_scale(self.scale, self.scale));
             for step in steps {
-                draw(&mut s, &self.fonts, step);
+                draw(&mut s, &self.fonts, step, &self.starts);
             }
             s.pop();
             s.finish();
             page.finish();
         }
         let mut outline = Outline::new();
-        for (sheet, start) in self.outline.iter().zip(&self.starts) {
+        for (name, start) in self.bookmarks.iter().zip(&self.starts) {
             let to = XyzDestination::new(*start, Point::from_xy(0.0, 0.0));
-            outline.push_child(OutlineNode::new(sheet.label().to_owned(), to));
+            outline.push_child(OutlineNode::new(name.clone(), to));
         }
         pdf.set_outline(outline);
         pdf.set_metadata(
@@ -868,20 +885,11 @@ impl Pages {
             .map_err(|e| format!("Couldn't build the PDF: {e:?}"))?;
         Ok(bytes)
     }
-
-    pub fn save(&self, path: &Path) -> Result<(), String> {
-        std::fs::write(path, self.bytes()?).map_err(|e| e.to_string())
-    }
 }
-
 #[cfg(test)]
 fn render(doc: &Document) -> Result<(Vec<u8>, usize), String> {
-    let p = Pages::new(doc, false, 100)?;
+    let p = prepare(doc, Print::default())?;
     Ok((p.bytes()?, p.pages.len()))
-}
-
-pub(super) fn write(doc: &Document, path: &Path) -> Result<(), String> {
-    Pages::new(doc, false, 100)?.save(path)
 }
 
 #[cfg(test)]
@@ -903,6 +911,31 @@ mod tests {
                 Sheet::new(Part::Summary, "Intro", first),
                 Sheet::new(Part::Checks, "", vec![Block::Table(t)]),
             ],
+        }
+    }
+
+    #[test]
+    fn portrait_and_landscape_proofs_render_at_the_scale_limits() {
+        let d = doc(table(
+            (0..150)
+                .map(|i| {
+                    vec![
+                        text(format!("P{i}")),
+                        text("A long test name with additional qualifying text"),
+                    ]
+                })
+                .collect(),
+        ));
+        for portrait in [true, false] {
+            let mut sizes = vec![];
+            for percent in [70, 125] {
+                let p = prepare(&d, Print { portrait, percent }).unwrap();
+                assert_eq!(p.width < p.height, portrait);
+                assert!((p.width * p.scale - if portrait { PAGE_H } else { PAGE_W }).abs() < 0.01);
+                assert!(p.bytes().unwrap().starts_with(b"%PDF-"));
+                sizes.push(p.pages.len());
+            }
+            assert!(sizes[1] > sizes[0]);
         }
     }
 

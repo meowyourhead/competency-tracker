@@ -3,6 +3,7 @@
 //! date range (the last six months by default), section, staff, action type,
 //! and a search over the descriptions.
 //!
+//! A single undo checks dependencies, keeps later changes, and records a correction.
 //! Going back to a point: pointing at a change that can still be reverted
 //! offers "Revert to before this". Choosing it washes that change and every
 //! later one, marks the point with a rule under it, and asks first; the
@@ -71,6 +72,7 @@ struct Point {
     index: usize,
     /// How many changes that reverts, latest first.
     steps: usize,
+    only: bool,
 }
 
 type FilterKey = (
@@ -138,9 +140,20 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut AuditState) {
         state.point = None;
     }
     if let Some(p) = state.point {
-        match point_bar(ui, cx, p) {
+        match if p.only {
+            one_bar(ui, cx, p)
+        } else {
+            point_bar(ui, cx, p)
+        } {
             Some(true) => {
-                let msg = match cx.session.revert_steps(p.steps, cx.now) {
+                let msg = match if p.only {
+                    cx.session.undo_one(p.index, cx.now)
+                } else {
+                    cx.session.revert_steps(p.steps, cx.now)
+                } {
+                    Ok(_) if p.only => {
+                        "Undid the selected action. Later edits were kept.".to_owned()
+                    }
                     Ok(_) if p.steps == 1 => "Reverted 1 change".to_owned(),
                     Ok(_) => format!("Reverted {} changes", p.steps),
                     Err(e) => format!("Couldn't revert: {e}"),
@@ -175,14 +188,22 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut AuditState) {
     }
     ui.add_space(8.0);
     let data = cx.session.data();
+    let guide_top = ui.cursor().top();
     filters(ui, pal, data, &mut state.filter, cx.today);
+    crate::ui::guide::strip(ui,guide_top,"Find an edit","Set the date range and filters to locate an action. Rollback always considers the full history.");
     ui.add_space(6.0);
     state.refresh(cx.session);
     let entries = &state.cache.as_ref().expect("refreshed above").2;
     // The audit entries the chosen point would revert.
     let washed = state
         .point
-        .map(|p| undo::audit_ranges(data, p.steps))
+        .map(|p| {
+            let mut ranges = undo::audit_ranges(data, p.steps);
+            if p.only {
+                ranges.truncate(1);
+            }
+            ranges
+        })
         .unwrap_or_default();
     let rows = RowCx {
         pal,
@@ -190,6 +211,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut AuditState) {
         editing,
         washed: &washed,
         point: state.point.map(|p| p.index),
+        only: state.point.is_some_and(|p| p.only),
     };
     let mut chosen = None;
     range_line(
@@ -216,6 +238,7 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut AuditState) {
         empty_state(ui, title, body);
         return;
     }
+    super::guide::mark(ui,Rect::from_min_size(ui.cursor().min,Vec2::new(ui.available_width(),120.)),"Review changes","Hover an action to undo it alone or roll back that action and everything after it. Review the confirmation before saving.");
     Frame::new()
         .fill(pal.card)
         .stroke(Stroke::new(1.0, pal.border))
@@ -231,11 +254,12 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut AuditState) {
                 .auto_shrink([false, true])
                 .show_rows(ui, ROW_H, entries.len(), |ui, range| {
                     for (i, e) in &entries[range] {
-                        if let Some(steps) = row(ui, &rows, *i, e) {
+                        if let Some((steps, only)) = row(ui, &rows, *i, e) {
                             chosen = Some(Point {
                                 rev,
                                 index: *i,
                                 steps,
+                                only,
                             });
                         }
                     }
@@ -245,6 +269,62 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &mut Ctx, state: &mut AuditState) {
         state.point = chosen;
         state.confirm = None;
     }
+}
+
+fn one_bar(ui: &mut egui::Ui, cx: &Ctx, p: Point) -> Option<bool> {
+    let data = cx.session.data();
+    let selected = undo::latest(data, p.steps).last()?;
+    let mut answer = None;
+    let key = ui
+        .id()
+        .with(("selective_check", p.rev, p.index, cx.session.is_admin()));
+    let issue = ui
+        .data(|d| d.get_temp::<Option<String>>(key))
+        .unwrap_or_else(|| {
+            let msg = if selected.affects_access() && !cx.session.is_admin() {
+                Some("Only admins can undo changes to access.".into())
+            } else {
+                undo::check_one(data, p.index).err()
+            };
+            ui.data_mut(|d| d.insert_temp(key, msg.clone()));
+            msg
+        });
+    Frame::new()
+        .fill(cx.pal.card)
+        .stroke(Stroke::new(1., cx.pal.accent))
+        .corner_radius(8)
+        .inner_margin(12)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.heading("Undo only this action?");
+            ui.label("Later changes will stay in place. This correction will appear in History.");
+            if selected.details.len() > 1 {
+                ui.strong("These edits were saved together and will be undone together.");
+            }
+            ScrollArea::vertical()
+                .id_salt("selected_action")
+                .max_height(105.)
+                .show(ui, |ui| {
+                    for line in &selected.details {
+                        ui.label(line);
+                    }
+                });
+            if let Some(msg) = &issue {
+                ui.colored_label(cx.pal.red_fg, msg);
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(issue.is_none(), Button::new("Confirm single undo"))
+                    .clicked()
+                {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    answer
 }
 
 /// Asks whether to go back to the chosen point, listing what that reverts,
@@ -275,7 +355,7 @@ fn point_bar(ui: &mut egui::Ui, cx: &Ctx, p: Point) -> Option<bool> {
             let what = if n == 1 {
                 "This reverts 1 change.".to_owned()
             } else {
-                format!("This reverts the latest {n} changes, one at a time from the newest.")
+                format!("Full rollback. This restores the state before this action, undoing it and every later change ({n} in total), including edits hidden by filters.")
             };
             ui.label(
                 RichText::new(format!(
@@ -335,6 +415,7 @@ struct RowCx<'a> {
     washed: &'a [std::ops::Range<usize>],
     /// The audit entry the chosen point goes back to just before.
     point: Option<usize>,
+    only: bool,
 }
 
 /// Which dates the list covers, said plainly, with a one-click way to the
@@ -525,7 +606,7 @@ fn revert_bar(ui: &mut egui::Ui, cx: &Ctx, confirm: &mut Option<u64>) -> bool {
             if confirm.is_none() && cx.session.data().undo.len() > 1 {
                 ui.label(
                     RichText::new(format!(
-                        "To go further back, point at a change below and choose \u{201c}Revert to before this\u{201d}. The last {} changes can be reverted.",
+                        "To go further back, hover a row. Undo only that action to keep later edits, or roll back everything with \u{201c}Revert to before this\u{201d}. The last {} changes can be reverted.",
                         cx.session.data().undo.len()
                     ))
                     .size(12.0)
@@ -567,7 +648,7 @@ fn revert_bar(ui: &mut egui::Ui, cx: &Ctx, confirm: &mut Option<u64>) -> bool {
 
 /// One change on one line. Returns how many changes going back to just
 /// before it takes, when "Revert to before this" was clicked.
-fn row(ui: &mut egui::Ui, rc: &RowCx, index: usize, e: &AuditEntry) -> Option<usize> {
+fn row(ui: &mut egui::Ui, rc: &RowCx, index: usize, e: &AuditEntry) -> Option<(usize, bool)> {
     let (pal, data) = (rc.pal, rc.data);
     let width = ui.available_width();
     let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(width, ROW_H));
@@ -588,7 +669,7 @@ fn row(ui: &mut egui::Ui, rc: &RowCx, index: usize, e: &AuditEntry) -> Option<us
         ui.painter()
             .rect_filled(rect.expand2(Vec2::new(6.0, 0.0)), 4.0, pal.grey_bg);
     }
-    if is_point {
+    if is_point && !rc.only {
         // The point gone back to: everything above this rule is reverted.
         ui.painter().hline(
             rect.x_range(),
@@ -602,6 +683,7 @@ fn row(ui: &mut egui::Ui, rc: &RowCx, index: usize, e: &AuditEntry) -> Option<us
         .get("section_id")
         .and_then(|id| Some((data.section(id)?, section_color(data, id)?)));
     let mut clicked = false;
+    let mut only = false;
     ui.allocate_ui_with_layout(
         Vec2::new(width, ROW_H),
         Layout::right_to_left(Align::Center),
@@ -610,10 +692,14 @@ fn row(ui: &mut egui::Ui, rc: &RowCx, index: usize, e: &AuditEntry) -> Option<us
             ui.spacing_mut().item_spacing.x = 8.0;
             if is_point {
                 ui.label(
-                    RichText::new(format!("{}  Back to before this", icon::ARROW_BEND_LEFT_UP))
-                        .size(12.0)
-                        .family(medium())
-                        .color(pal.red_fg),
+                    RichText::new(if rc.only {
+                        "Undo only this action".to_owned()
+                    } else {
+                        format!("{}  Back to before this", icon::ARROW_BEND_LEFT_UP)
+                    })
+                    .size(12.0)
+                    .family(medium())
+                    .color(pal.red_fg),
                 );
             } else if steps.is_some() && hovered {
                 let b = Button::new(
@@ -628,6 +714,10 @@ fn row(ui: &mut egui::Ui, rc: &RowCx, index: usize, e: &AuditEntry) -> Option<us
                     .add_enabled(rc.editing, b)
                     .on_hover_text("Revert this change and every later one, latest first")
                     .on_disabled_hover_text("Start editing to make changes")
+                    .clicked();
+                only = ui
+                    .add_enabled(rc.editing, Button::new("Undo only this action").small())
+                    .on_hover_text("Keep later changes. The app checks for dependencies first.")
                     .clicked();
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -661,8 +751,8 @@ fn row(ui: &mut egui::Ui, rc: &RowCx, index: usize, e: &AuditEntry) -> Option<us
             });
         },
     );
-    if clicked {
-        steps
+    if clicked || only {
+        steps.map(|n| (n, only))
     } else {
         None
     }

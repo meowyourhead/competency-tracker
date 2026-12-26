@@ -154,6 +154,7 @@ pub enum StaffStatus {
 #[serde(rename_all = "lowercase")]
 pub enum AssignState {
     Assigned,
+    /// Legacy snapshots only. Treated as unassigned.
     Na,
 }
 
@@ -285,7 +286,7 @@ impl Permission {
         (Self::Skip, "Skip stages"),
         (Self::Due, "Set and clear due dates"),
         (Self::Refresh, "Refresh individual due dates"),
-        (Self::Assign, "Assign tests and mark N/A"),
+        (Self::Assign, "Assign and unassign tests"),
         (Self::Staff, "Add and edit personnel"),
         (Self::Remove, "Remove and restore personnel"),
         (Self::Purge, "Merge or permanently delete personnel"),

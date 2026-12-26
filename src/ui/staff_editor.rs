@@ -50,6 +50,7 @@ impl StaffForm {
             assign: s
                 .assignments
                 .iter()
+                .filter(|(_, a)| a.state == AssignState::Assigned)
                 .map(|(t, a)| (t.clone(), a.state))
                 .collect(),
             ..StaffForm::new()
@@ -130,6 +131,7 @@ fn fields(ui: &mut egui::Ui, form: &mut StaffForm, today: NaiveDate) {
             ui.label("Name");
             let name = ui.add(
                 TextEdit::singleline(&mut form.name)
+                    .margin(crate::ui::widgets::FIELD_MARGIN)
                     .hint_text("Full name")
                     .desired_width(f32::INFINITY),
             );
@@ -143,6 +145,7 @@ fn fields(ui: &mut egui::Ui, form: &mut StaffForm, today: NaiveDate) {
             ui.label("Title");
             ui.add(
                 TextEdit::singleline(&mut form.title)
+                    .margin(crate::ui::widgets::FIELD_MARGIN)
                     .hint_text("e.g. Senior MLT")
                     .desired_width(f32::INFINITY),
             );
@@ -168,7 +171,7 @@ fn fields(ui: &mut egui::Ui, form: &mut StaffForm, today: NaiveDate) {
 }
 
 /// One collapsible group per section: the whole-section checkbox in the
-/// header, a 3-way selector per test inside.
+/// header, a selector per test inside.
 fn assignments(ui: &mut egui::Ui, pal: &Palette, data: &Data, form: &mut StaffForm) {
     for sec in data.sections_sorted().into_iter().filter(|s| !s.retired) {
         let mut tests: Vec<_> = sec.tests.iter().filter(|t| !t.retired).collect();
@@ -200,8 +203,7 @@ fn assignments(ui: &mut egui::Ui, pal: &Palette, data: &Data, form: &mut StaffFo
                         ui.label(&t.name);
                         let mut cur = form.assign.get(&t.id).copied();
                         ui.selectable_value(&mut cur, Some(AssignState::Assigned), "Assigned");
-                        ui.selectable_value(&mut cur, Some(AssignState::Na), "N/A");
-                        ui.selectable_value(&mut cur, None, "Not assigned");
+                        ui.selectable_value(&mut cur, None, "Unassigned");
                         match cur {
                             Some(state) => form.assign.insert(t.id.clone(), state),
                             None => form.assign.remove(&t.id),
@@ -253,6 +255,7 @@ fn save(cx: &mut Ctx, form: &mut StaffForm) -> bool {
             let have = d
                 .staff(&id)
                 .and_then(|s| s.assignments.get(&t))
+                .filter(|a| a.state == AssignState::Assigned)
                 .map(|a| a.state);
             if assign && want != have {
                 ops::set_assignment(d, a, &id, &t, want)?;

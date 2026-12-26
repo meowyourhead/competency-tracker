@@ -603,7 +603,11 @@ fn edit_form(
                 ui.add_space(8.0);
                 ui.checkbox(&mut f.set_comment, "Set the comment");
                 if f.set_comment {
-                    ui.add(TextEdit::singleline(&mut f.comment).desired_width(200.0));
+                    ui.add(
+                        TextEdit::singleline(&mut f.comment)
+                            .margin(crate::ui::widgets::FIELD_MARGIN)
+                            .desired_width(200.0),
+                    );
                 }
                 ui.add_space(8.0);
                 ui.checkbox(&mut f.confirm, "Confirm them too");

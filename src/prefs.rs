@@ -9,6 +9,37 @@ pub enum Theme {
     #[default]
     Light,
     Dark,
+    #[serde(alias = "ios")]
+    Glass,
+    #[serde(alias = "iosdark")]
+    GlassDark,
+    #[serde(alias = "stardew")]
+    Gruvbox,
+    #[serde(alias = "stardewdark")]
+    GruvboxDark,
+    Catppuccin,
+    CatppuccinDark,
+}
+
+impl Theme {
+    pub fn dark(self) -> bool {
+        matches!(
+            self,
+            Self::Dark | Self::GlassDark | Self::GruvboxDark | Self::CatppuccinDark
+        )
+    }
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Light => Self::Dark,
+            Self::Dark => Self::Light,
+            Self::Glass => Self::GlassDark,
+            Self::GlassDark => Self::Glass,
+            Self::Gruvbox => Self::GruvboxDark,
+            Self::GruvboxDark => Self::Gruvbox,
+            Self::Catppuccin => Self::CatppuccinDark,
+            Self::CatppuccinDark => Self::Catppuccin,
+        }
+    }
 }
 
 /// How a person's profile lists their tests.

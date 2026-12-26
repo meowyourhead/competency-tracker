@@ -718,7 +718,7 @@ mod tests {
     }
 
     #[test]
-    fn same_user_same_day_overwrites() {
+    fn explicit_reuse_of_a_target_replaces_it_atomically() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = dir_in(&tmp);
         let name = snapshot_file_name(ymd(2026, 11, 14), "jtan");
