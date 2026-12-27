@@ -144,6 +144,10 @@ pub fn text_serif() -> FontFamily {
     FontFamily::Name("serif-text".into())
 }
 
+pub fn history_font() -> FontFamily {
+    FontFamily::Name("history-text".into())
+}
+
 pub fn subheading(text: &str) -> RichText {
     RichText::new(text).family(serif()).size(19.)
 }
@@ -201,6 +205,9 @@ pub fn install_theme_fonts(ctx: &egui::Context, theme: Theme) {
         };
         let _ = add_tiempos(&mut fonts, &archive);
     }
+    // Keep event prose in Tiempos Text even in themes with sans-serif headings.
+    let history = fonts.families[&text_serif()].clone();
+    fonts.families.insert(history_font(), history);
     match theme {
         Theme::Glass | Theme::GlassDark | Theme::Catppuccin | Theme::CatppuccinDark => {
             let sans = fonts.families[&medium()].clone();
@@ -289,7 +296,7 @@ pub fn apply(ctx: &egui::Context, t: Theme) {
         _ => 10,
     });
     let border = Stroke::new(1.0, pal.border);
-    let shadow_alpha = if t.dark() { 90 } else { 22 };
+    let shadow_alpha = if t.dark() { 82 } else { 19 };
 
     v.panel_fill = pal.bg;
     v.window_fill = if glass(t) {
@@ -303,7 +310,11 @@ pub fn apply(ctx: &egui::Context, t: Theme) {
     };
     v.window_stroke = border;
     v.window_corner_radius = radius;
-    v.menu_corner_radius = radius;
+    v.menu_corner_radius = if matches!(t, Theme::Light | Theme::Dark) {
+        CornerRadius::same(13)
+    } else {
+        radius
+    };
     v.window_shadow = Shadow {
         offset: [0, 6],
         blur: 24,
@@ -311,8 +322,8 @@ pub fn apply(ctx: &egui::Context, t: Theme) {
         color: Color32::from_black_alpha(shadow_alpha),
     };
     v.popup_shadow = Shadow {
-        offset: [0, 4],
-        blur: 12,
+        offset: [0, 5],
+        blur: 18,
         spread: 0,
         color: Color32::from_black_alpha(shadow_alpha),
     };
@@ -325,7 +336,17 @@ pub fn apply(ctx: &egui::Context, t: Theme) {
     v.selection.bg_fill = pal.accent.gamma_multiply(0.25);
     v.selection.stroke = Stroke::new(1.0, pal.accent);
 
-    let hover_fill = pal.border;
+    let claude = matches!(t, Theme::Light | Theme::Dark);
+    let hover_fill = if claude {
+        if t.dark() {
+            hex(0x393936)
+        } else {
+            hex(0xF5F4F0)
+        }
+    } else {
+        pal.card.lerp_to_gamma(pal.border, 0.48)
+    };
+    let pressed = pal.card.lerp_to_gamma(pal.border, 0.75);
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = pal.card;
     w.noninteractive.weak_bg_fill = pal.card;
@@ -337,10 +358,10 @@ pub fn apply(ctx: &egui::Context, t: Theme) {
     w.inactive.fg_stroke = Stroke::new(1.0, pal.text);
     w.hovered.bg_fill = hover_fill;
     w.hovered.weak_bg_fill = hover_fill;
-    w.hovered.bg_stroke = Stroke::new(1.0, pal.muted.gamma_multiply(0.6));
+    w.hovered.bg_stroke = Stroke::new(1.0, pal.border.lerp_to_gamma(pal.muted, 0.28));
     w.hovered.fg_stroke = Stroke::new(1.0, pal.text);
-    w.active.bg_fill = hover_fill;
-    w.active.weak_bg_fill = hover_fill;
+    w.active.bg_fill = pressed;
+    w.active.weak_bg_fill = pressed;
     w.active.bg_stroke = Stroke::new(1.0, pal.accent);
     w.active.fg_stroke = Stroke::new(1.0, pal.text);
     w.open.bg_fill = pal.card;
@@ -360,6 +381,16 @@ pub fn apply(ctx: &egui::Context, t: Theme) {
 
     ctx.style_mut_of(egui_theme, |s| {
         s.visuals = v;
+        for key in [egui::TextStyle::Button, egui::TextStyle::Body] {
+            let font = if !claude {
+                egui::Style::default().text_styles[&key].clone()
+            } else if key == egui::TextStyle::Button {
+                egui::FontId::new(13., medium())
+            } else {
+                egui::FontId::proportional(13.5)
+            };
+            s.text_styles.insert(key, font);
+        }
         s.text_styles
             .insert(egui::TextStyle::Heading, egui::FontId::new(23., serif()));
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);

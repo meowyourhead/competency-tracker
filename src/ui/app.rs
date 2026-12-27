@@ -634,7 +634,16 @@ impl TrackerApp {
                     }),
             )
             .show(ui, |ui| {
-                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                let scroll = if self.page == Page::Settings {
+                    ScrollArea::vertical().id_salt((
+                        "settings_page",
+                        self.settings.tab as u8,
+                        self.settings.wizard.is_some(),
+                    ))
+                } else {
+                    ScrollArea::vertical()
+                };
+                scroll.auto_shrink(false).show(ui, |ui| {
                     let mut cx = Ctx {
                         session: &mut self.session,
                         pal: &pal,
@@ -1024,7 +1033,14 @@ impl TrackerApp {
 
         let right = controls_left - 6.;
         let room = (right - rect.left() - 12.).max(0.);
-        let width = (room * 0.36).clamp(110., 250.).min(room);
+        let settings_tabs = self.page == Page::Settings && self.settings.wizard.is_none();
+        let width = if settings_tabs {
+            (room - settings::tabs_width(ui) - 12.)
+                .clamp(96., 250.)
+                .min((room - 48.).max(0.))
+        } else {
+            (room * 0.36).clamp(110., 250.).min(room)
+        };
         let search_left = right - width;
         if width > 28. {
             let bounds = egui::Rect::from_min_max(
@@ -1037,11 +1053,30 @@ impl TrackerApp {
                     .max_rect(bounds)
                     .layout(Layout::left_to_right(Align::Center)),
                 |ui| {
-                    self.search_field(ui, width - 20., focus_search);
+                    self.search_field(
+                        ui,
+                        width - super::widgets::FIELD_MARGIN.sum().x,
+                        focus_search,
+                    );
                 },
             );
         }
-        if matches!(self.page, Page::Summary | Page::Sections) {
+        if settings_tabs {
+            let area = egui::Rect::from_min_max(
+                rect.min + egui::vec2(12., 0.),
+                egui::pos2(search_left - 10., rect.bottom()),
+            );
+            if area.width() > 30. {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(area)
+                        .layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        settings::title_tabs(ui, pal, &mut self.settings.tab);
+                    },
+                );
+            }
+        } else if matches!(self.page, Page::Summary | Page::Sections) {
             let area = egui::Rect::from_min_max(
                 egui::pos2(rect.left() + 12., rect.top() + 7.),
                 egui::pos2(search_left - 10., rect.bottom()),
@@ -1154,14 +1189,34 @@ impl TrackerApp {
             }
         }
         ui.add_space((ui.available_height() - 34.).max(0.));
-        if nav_item(ui, pal, icon::BOOK_OPEN, "Tutorial", false, compact).clicked() {
+        let edge = ui.cursor().top() - 5.;
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            edge,
+            egui::Stroke::new(1., pal.border),
+        );
+        if nav_item(
+            ui,
+            pal,
+            icon::BOOK_OPEN,
+            "Tutorial",
+            self.tutorial.is_some(),
+            compact,
+        )
+        .clicked()
+        {
             self.tutorial = Some(0);
             self.search.clear();
         }
     }
 
     fn search_field(&mut self, ui: &mut egui::Ui, width: f32, focus: bool) {
-        let resp = search_box(ui, &mut self.search, "Search  (Ctrl+K)", width);
+        let hint = if width < 135. {
+            "Search"
+        } else {
+            "Search  (Ctrl+K)"
+        };
+        let resp = search_box(ui, &mut self.search, hint, width);
         if focus {
             resp.request_focus();
         }

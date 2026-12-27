@@ -26,7 +26,14 @@ use crate::ui::widgets::{
 use crate::undo;
 
 /// Height of one list row (a single line of text).
-const ROW_H: f32 = 24.0;
+const ROW_H: f32 = 26.0;
+
+fn event_text(text: impl Into<String>) -> RichText {
+    RichText::new(text)
+        .family(super::theme::history_font())
+        .size(15.)
+}
+
 /// Width of the "timestamp · user" column.
 const WHEN_W: f32 = 190.0;
 /// How far back the list reaches unless the dates are changed.
@@ -306,7 +313,7 @@ fn one_bar(ui: &mut egui::Ui, cx: &Ctx, p: Point) -> Option<bool> {
                 .max_height(105.)
                 .show(ui, |ui| {
                     for line in &selected.details {
-                        ui.label(line);
+                        ui.label(event_text(line));
                     }
                 });
             if let Some(msg) = &issue {
@@ -376,7 +383,7 @@ fn point_bar(ui: &mut egui::Ui, cx: &Ctx, p: Point) -> Option<bool> {
                         .size(12.0)
                         .color(pal.muted),
                     );
-                    ui.add(Label::new(RichText::new(undo::summary(u)).color(pal.text)).truncate());
+                    ui.add(Label::new(event_text(undo::summary(u)).color(pal.text)).truncate());
                 });
             }
             if changes.len() > REVERT_LINES {
@@ -499,7 +506,7 @@ fn undo_revert_bar(ui: &mut egui::Ui, cx: &Ctx, confirm: &mut Option<u64>) -> bo
                     .size(12.0)
                     .color(pal.muted),
                 );
-                ui.add(Label::new(RichText::new(undo::summary(r)).color(pal.text)).truncate());
+                ui.add(Label::new(event_text(undo::summary(r)).color(pal.text)).truncate());
             });
             if confirm.is_none() {
                 return;
@@ -517,7 +524,7 @@ fn undo_revert_bar(ui: &mut egui::Ui, cx: &Ctx, confirm: &mut Option<u64>) -> bo
             );
             for u in back.iter().take(REVERT_LINES) {
                 ui.label(
-                    RichText::new(format!("\u{2022} {}", undo::summary(u))).color(pal.muted),
+                    event_text(format!("\u{2022} {}", undo::summary(u))).color(pal.muted),
                 );
             }
             if back.len() > REVERT_LINES {
@@ -598,7 +605,7 @@ fn revert_bar(ui: &mut egui::Ui, cx: &Ctx, confirm: &mut Option<u64>) -> bool {
                 );
                 ui.add(
                     Label::new(
-                        RichText::new(format!("{}{more}", u.details[0])).color(pal.text),
+                        event_text(format!("{}{more}", u.details[0])).color(pal.text),
                     )
                     .truncate(),
                 );
@@ -621,7 +628,7 @@ fn revert_bar(ui: &mut egui::Ui, cx: &Ctx, confirm: &mut Option<u64>) -> bool {
                         .color(pal.text),
                 );
                 for d in u.details.iter().take(REVERT_LINES) {
-                    ui.label(RichText::new(format!("\u{2022} {d}")).color(pal.muted));
+                    ui.label(event_text(format!("\u{2022} {d}")).color(pal.muted));
                 }
                 if u.details.len() > REVERT_LINES {
                     ui.label(
@@ -743,7 +750,7 @@ fn row(ui: &mut egui::Ui, rc: &RowCx, index: usize, e: &AuditEntry) -> Option<(u
                 if e.reverted {
                     ui.label(RichText::new("Reverted").size(12.0).color(pal.yellow_fg));
                 }
-                let mut text = RichText::new(&e.detail).color(pal.text);
+                let mut text = event_text(&e.detail).color(pal.text);
                 if e.reverted || washed {
                     text = text.color(pal.muted).strikethrough();
                 }

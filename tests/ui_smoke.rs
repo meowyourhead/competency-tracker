@@ -1976,6 +1976,10 @@ fn history_with_section(
 fn history_row_shows_section_chip() {
     let dir = tempfile::tempdir().unwrap();
     let h = history_with_section(&dir, None);
+    assert!(h.output().shapes.iter().any(|item| matches!(&item.shape,
+        egui::Shape::Text(t) if t.galley.text()=="Marked Cobas complete for Bob"
+        && t.galley.job.sections[0].format.font_id.family == egui::FontFamily::Name("history-text".into())
+    )));
     h.get_by_label("Marked Cobas complete for Bob");
     h.get_by_label("Chemistry");
 }
@@ -2745,5 +2749,194 @@ fn completed_grid_repeats_only_the_date_in_pending_cells() {
     assert_eq!(labels[1], labels[2]);
     for label in labels {
         chrono::NaiveDate::parse_from_str(label, "%d %b %Y").unwrap();
+    }
+}
+
+#[test]
+fn permission_columns_align_and_only_standard_access_toggles() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    go_settings_tab(&mut h, "Admins");
+    for width in [1280., 840.] {
+        h.set_size(egui::vec2(width, 1200.));
+        h.run();
+        let standard = h
+            .get_by_label("Standard user: Mark competencies complete")
+            .rect();
+        let admin = h.get_by_label("Admin: Mark competencies complete").rect();
+        let second = h.get_by_label("Admin: Edit completed records").rect();
+        assert!(standard.right() < admin.left());
+        assert_eq!(standard.center().y, admin.center().y);
+        assert_eq!(second.center().x, admin.center().x);
+        assert!(admin.right() <= width);
+    }
+    h.get_by_label("Admin: Mark competencies complete").click();
+    h.run();
+    assert!(button(&h, "Save permissions")
+        .accesskit_node()
+        .is_disabled());
+    h.get_by_label("Standard user: Mark competencies complete")
+        .click();
+    h.run();
+    assert!(!button(&h, "Save permissions")
+        .accesskit_node()
+        .is_disabled());
+}
+
+#[test]
+fn tutorial_popup_stays_beside_the_spotlight() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    for width in [1280., 840.] {
+        h.set_size(egui::vec2(width, 720.));
+        h.run();
+        for page in ["Summary", "Sections", "Personnel", "History", "Settings"] {
+            button(&h, page).click();
+            h.run();
+            button(&h, "Tutorial").click();
+            h.run();
+            for _ in 0..12 {
+                let end = button(&h, "End tour").rect();
+                let rects = h.output().shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) => Some(r),
+                    _ => None,
+                });
+                let hole = rects
+                    .clone()
+                    .find(|r| r.stroke.width == 2. && r.stroke.color == egui::Color32::WHITE)
+                    .unwrap()
+                    .rect;
+                let card = rects
+                    .filter(|r| {
+                        r.rect.contains_rect(end) && r.rect.width() > 300. && r.rect.width() < 420.
+                    })
+                    .last()
+                    .unwrap()
+                    .rect;
+                assert!(h.ctx.content_rect().contains_rect(card), "{card:?}");
+                assert!(
+                    !card.intersects(hole) && card.expand(20.).intersects(hole),
+                    "{page} {card:?} {hole:?}"
+                );
+                if !has_button(&h, "Next") {
+                    break;
+                }
+                button(&h, "Next").click();
+                h.run();
+            }
+            button(&h, "Finish").click();
+            h.run();
+        }
+    }
+}
+
+#[test]
+fn settings_title_tabs_and_compact_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    button(&h, "Settings").click();
+    h.run();
+    for label in ["Sections & tests", "General", "Admins", "Appearance"] {
+        assert!(
+            button(&h, label).rect().center().y == button(&h, "Close window").rect().center().y,
+            "{label} {:?} close {:?}",
+            button(&h, label).rect(),
+            button(&h, "Close window").rect()
+        );
+    }
+    h.set_size(egui::vec2(840., 800.));
+    h.run();
+    button(&h, "More settings").click();
+    h.run();
+    button(&h, "Admins").click();
+    h.run();
+    assert!(button(&h, "Admins").rect().center().y == button(&h, "Close window").rect().center().y);
+    let mut previous = 0.;
+    for w in [1280., 1920.] {
+        h.set_size(egui::vec2(w, 900.));
+        h.run();
+        let left = h.get_by_label("Mark competencies complete").rect().left();
+        let right = h
+            .get_by_label("Admin: Mark competencies complete")
+            .rect()
+            .right();
+        let width = right - left;
+        assert!(width < 660., "permissions width {width}");
+        if previous > 0. {
+            assert!((width - previous).abs() < 2.);
+        }
+        previous = width;
+    }
+}
+
+#[test]
+fn outlined_actions_keep_their_shape_and_have_a_subtle_hover() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    let fill = |h: &Harness<'static, TrackerApp>, label: &str| {
+        let rect = button(h, label).rect();
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r)
+                    if r.rect.center().distance(rect.center()) < 1.
+                        && (r.rect.width() - rect.width()).abs() < 2.
+                        && r.corner_radius.nw >= 9
+                        && r.stroke.width >= 1. =>
+                {
+                    Some(r.fill)
+                }
+                _ => None,
+            })
+            .expect("rounded outline around the action")
+    };
+    for dark in [false, true] {
+        if dark {
+            button(&h, "Switch to dark mode").click();
+            h.run();
+        }
+        button(&h, "Chemistry").click_secondary();
+        h.run();
+        let before = fill(&h, "Edit section");
+        button(&h, "Edit section").hover();
+        h.run();
+        let after = fill(&h, "Edit section");
+        for ch in 0..3 {
+            assert!(before[ch].abs_diff(after[ch]) < 18);
+        }
+        h.key_press(egui::Key::Escape);
+        h.run();
+        button(&h, "Tutorial").click();
+        h.run();
+        fill(&h, "End tour");
+        button(&h, "End tour").click();
+        h.run();
+        assert!(!has_button(&h, "End tour"));
+    }
+}
+
+#[test]
+fn settings_active_fill_moves_with_selection_in_both_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    button(&h, "Settings").click();
+    h.run();
+    for tab in ["General", "Schedule"] {
+        button(&h, tab).click();
+        h.run();
+        for label in ["General", "Schedule"] {
+            let rect = button(&h, label).rect();
+            let filled = h.output().shapes.iter().any(|item| {
+                matches!(&item.shape,
+                egui::Shape::Rect(r) if r.rect.center().distance(rect.center())<1. &&
+                (r.rect.width()-rect.width()).abs()<1. && r.fill.a()==255)
+            });
+            assert_eq!(filled, tab == label);
+        }
+        if tab == "General" {
+            button(&h, "Switch to dark mode").click();
+            h.run();
+        }
     }
 }

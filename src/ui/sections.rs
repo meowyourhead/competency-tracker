@@ -1056,7 +1056,7 @@ fn show_all(
 pub(crate) fn edit_menu(resp: &egui::Response, label: &str) -> bool {
     let mut edit = false;
     resp.context_menu(|ui| {
-        if ui.button(label).clicked() {
+        if super::widgets::action_button(ui, icon::PENCIL_SIMPLE, label).clicked() {
             edit = true;
             ui.close();
         }
@@ -1723,7 +1723,11 @@ fn cell(
     );
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     if clickable && resp.hovered() {
-        p.rect_filled(rect.shrink(3.0), CornerRadius::same(6), pal.border);
+        p.rect_filled(
+            rect.shrink(3.0),
+            CornerRadius::same(8),
+            pal.text.gamma_multiply(0.055),
+        );
     }
     // Everything in a cell is centred across the column.
     let cx = rect.center().x;

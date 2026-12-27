@@ -80,6 +80,53 @@ pub fn strip(ui: &Ui, top: f32, title: &'static str, tip: &'static str) {
     );
 }
 
+// Prefer the nearest free edge. Wide toolbar targets get a card below or above.
+fn place(screen: Rect, hole: Rect, size: egui::Vec2) -> Rect {
+    let bounds = screen.shrink(10.);
+    let gap = 16.;
+    let dx = (hole.width() + size.x) * 0.5 + gap;
+    let dy = (hole.height() + size.y) * 0.5 + gap;
+    let candidates = [vec2(0., dy), vec2(0., -dy), vec2(dx, 0.), vec2(-dx, 0.)];
+    let mut best = Rect::NOTHING;
+    let mut overlap = f32::INFINITY;
+    for offset in candidates {
+        let origin = hole.center() + offset - size * 0.5;
+        let rect = Rect::from_min_size(origin.min(bounds.max - size).max(bounds.min), size);
+        let score = rect.expand(gap - 0.5).intersect(hole);
+        if !score.is_positive() {
+            return rect;
+        }
+        if score.area() < overlap {
+            best = rect;
+            overlap = score.area();
+        }
+    }
+    best
+}
+
+fn pointer(p: &egui::Painter, card: Rect, hole: Rect, color: Color32) {
+    let c = hole.center();
+    let x = c.x.clamp(card.left() + 20., card.right() - 20.);
+    let y = c.y.clamp(card.top() + 20., card.bottom() - 20.);
+    let (base, dir) = if card.top() > hole.bottom() {
+        (pos2(x, card.top()), vec2(0., -1.))
+    } else if card.bottom() < hole.top() {
+        (pos2(x, card.bottom()), vec2(0., 1.))
+    } else if card.left() > hole.right() {
+        (pos2(card.left(), y), vec2(-1., 0.))
+    } else if card.right() < hole.left() {
+        (pos2(card.right(), y), vec2(1., 0.))
+    } else {
+        return;
+    };
+    let side = vec2(dir.y, -dir.x) * 8.;
+    p.add(egui::Shape::convex_polygon(
+        vec![base - side, base + dir * 9., base + side],
+        color,
+        Stroke::NONE,
+    ));
+}
+
 pub fn finish(ctx: &Context, page: Page, index: &mut Option<usize>, pal: &Palette) {
     let Some(mut tour) = ctx.data_mut(|d| d.remove_temp::<Tour>(key())) else {
         return;
@@ -105,18 +152,21 @@ pub fn finish(ctx: &Context, page: Page, index: &mut Option<usize>, pal: &Palett
     } else {
         Rect::from_center_size(screen.center(), vec2(1., 1.))
     };
-    let top = hole.center().y > screen.center().y;
-    let anchor = if top {
-        Align2::CENTER_TOP
-    } else {
-        Align2::CENTER_BOTTOM
-    };
-    let delta = if top { 16. } else { -16. };
     let id = Id::new("page_tour");
+    let width = 364f32.min(screen.width() - 56.).max(180.);
+    let measured = id.with("size");
+    let last = ctx
+        .data(|d| d.get_temp::<egui::Vec2>(measured))
+        .unwrap_or(vec2(width + 34., 192.));
+    let card = place(screen, hole, vec2(width + 34., last.y));
     let mut next = tour.index;
     let mut exit = false;
     let response = Modal::new(id)
-        .area(Modal::default_area(id).anchor(anchor, vec2(0., delta)))
+        .area(
+            Modal::default_area(id)
+                .anchor(Align2::LEFT_TOP, card.min - screen.min)
+                .constrain(false),
+        )
         .backdrop_color(Color32::TRANSPARENT)
         .frame(Frame::NONE)
         .show(ctx, |ui| {
@@ -127,7 +177,7 @@ pub fn finish(ctx: &Context, page: Page, index: &mut Option<usize>, pal: &Palett
                 Rect::from_min_max(pos2(screen.left(), hole.top()), hole.left_bottom()),
                 Rect::from_min_max(hole.right_top(), pos2(screen.right(), hole.bottom())),
             ] {
-                p.rect_filled(region, 0, Color32::from_black_alpha(207));
+                p.rect_filled(region, 0, Color32::from_black_alpha(184));
             }
             p.rect_stroke(
                 hole,
@@ -135,39 +185,79 @@ pub fn finish(ctx: &Context, page: Page, index: &mut Option<usize>, pal: &Palett
                 Stroke::new(2., Color32::WHITE),
                 StrokeKind::Outside,
             );
-            Frame::popup(ui.style()).inner_margin(16.).show(ui, |ui| {
-                ui.set_width(360f32.min(screen.width() - 52.));
-                ui.horizontal(|ui| {
-                    ui.colored_label(
-                        pal.muted,
-                        format!("{}   {} / {}", page.label(), tour.index + 1, count),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        exit = ui.button("End tour").clicked()
+            let fill = ui.visuals().window_fill;
+            let popup = Frame::popup(ui.style())
+                .fill(fill)
+                .inner_margin(16.)
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.horizontal(|ui| {
+                        ui.colored_label(
+                            pal.muted,
+                            format!("{}   {} / {}", page.label(), tour.index + 1, count),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            exit = super::widgets::action_button(
+                                ui,
+                                egui_phosphor::regular::X,
+                                "End tour",
+                            )
+                            .clicked()
+                        });
                     });
-                });
-                ui.heading(target.title);
-                ui.label(target.tip);
-                ui.add_space(5.);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(next > 0, egui::Button::new("Previous"))
-                        .clicked()
-                    {
-                        next -= 1;
-                    }
-                    if ui
-                        .button(if tour.index + 1 == count {
-                            "Finish"
-                        } else {
-                            "Next"
-                        })
-                        .clicked()
-                    {
-                        next += 1;
-                    }
-                });
-            });
+                    let (track, _) = ui.allocate_exact_size(vec2(width, 3.), egui::Sense::hover());
+                    ui.painter().rect_filled(track, 2, pal.border);
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            track.min,
+                            vec2(width * (tour.index + 1) as f32 / count as f32, 3.),
+                        ),
+                        2,
+                        pal.accent,
+                    );
+                    ui.label(super::theme::subheading(target.title).color(pal.text));
+                    ui.label(
+                        egui::RichText::new(target.tip)
+                            .family(super::theme::text_serif())
+                            .size(15.)
+                            .color(pal.text),
+                    );
+                    ui.add_space(5.);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(next > 0, egui::Button::new("Previous"))
+                            .clicked()
+                        {
+                            next -= 1;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            let label = if tour.index + 1 == count {
+                                "Finish"
+                            } else {
+                                "Next"
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new(label).color(pal.bg))
+                                        .fill(pal.text)
+                                        .min_size(vec2(90., 30.)),
+                                )
+                                .clicked()
+                            {
+                                next += 1;
+                            }
+                        });
+                    });
+                })
+                .response
+                .rect;
+            if visible {
+                pointer(&p, popup, hole, fill);
+            }
+            if (last.y - popup.height()).abs() > 0.5 {
+                ctx.data_mut(|d| d.insert_temp(measured, popup.size()));
+                ctx.request_repaint();
+            }
         });
     if exit || response.should_close() || next >= count {
         *index = None;

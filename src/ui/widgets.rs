@@ -705,8 +705,11 @@ pub fn choice(
     full_width: bool,
 ) -> egui::Response {
     let pad = ui.spacing().button_padding;
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let fg = if selected { pal.accent } else { pal.text };
+    let font = FontId::new(
+        egui::TextStyle::Button.resolve(ui.style()).size,
+        crate::ui::theme::medium(),
+    );
+    let fg = pal.text;
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, fg);
     let mut size = galley.size() + 2.0 * pad;
     size.y = size.y.max(ui.spacing().interact_size.y);
@@ -723,6 +726,14 @@ pub fn choice(
             Color32::TRANSPARENT
         };
         ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+        if selected || resp.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                8,
+                Stroke::new(1., pal.accent.gamma_multiply(0.6)),
+                StrokeKind::Inside,
+            );
+        }
         let pos = if full_width {
             egui::pos2(rect.left() + pad.x, rect.center().y - galley.size().y / 2.0)
         } else {
@@ -730,6 +741,7 @@ pub fn choice(
         };
         ui.painter().galley(pos, galley, fg);
     }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, text));
     resp
 }
@@ -919,14 +931,53 @@ pub fn presence(
     }
 }
 
-/// A square, borderless button showing a Phosphor icon; `label` is its
-/// tooltip and accessible name.
+/// An outlined action with a gently animated hover state.
+pub fn action_button(ui: &mut Ui, glyph: &str, label: &str) -> egui::Response {
+    let font = FontId::new(13., crate::ui::theme::medium());
+    let text = ui.visuals().text_color();
+    let layout = ui.painter().layout_no_wrap(label.into(), font, text);
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(layout.size().x + 45., 32.), Sense::click());
+    let hover = ui.ctx().animate_bool_with_time(
+        resp.id.with("hover"),
+        resp.hovered() || resp.has_focus(),
+        0.12,
+    );
+    let v = ui.visuals();
+    let strength = if resp.is_pointer_button_down_on() {
+        0.10
+    } else {
+        0.045 * hover
+    };
+    let fill = v.window_fill.lerp_to_gamma(text, strength);
+    let border = v
+        .window_stroke
+        .color
+        .lerp_to_gamma(text, 0.12 + 0.14 * hover);
+    let p = ui.painter();
+    p.rect(rect, 10, fill, Stroke::new(1., border), StrokeKind::Inside);
+    p.text(
+        rect.left_center() + Vec2::new(18., 0.),
+        Align2::CENTER_CENTER,
+        glyph,
+        FontId::proportional(15.),
+        text,
+    );
+    p.galley(
+        rect.left_center() + Vec2::new(32., -layout.size().y * 0.5),
+        layout,
+        text,
+    );
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 pub fn icon_button(ui: &mut Ui, pal: &Palette, glyph: &str, label: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
     if ui.is_rect_visible(rect) {
         if resp.hovered() {
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(8), pal.border);
+                .rect_filled(rect, CornerRadius::same(8), pal.text.gamma_multiply(0.065));
         }
         ui.painter().text(
             rect.center(),
@@ -955,11 +1006,16 @@ pub fn nav_item(
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         if active {
-            p.rect_filled(rect, CornerRadius::same(8), pal.accent.gamma_multiply(0.12));
+            p.rect_filled(rect, CornerRadius::same(8), pal.accent.gamma_multiply(0.14));
+            p.rect_filled(
+                Rect::from_center_size(rect.left_center() + egui::vec2(2., 0.), Vec2::new(3., 16.)),
+                2,
+                pal.accent,
+            );
         } else if resp.hovered() {
-            p.rect_filled(rect, CornerRadius::same(8), pal.border);
+            p.rect_filled(rect, CornerRadius::same(8), pal.text.gamma_multiply(0.065));
         }
-        let color = if active { pal.accent } else { pal.text };
+        let color = if active { pal.accent } else { pal.muted };
         let icon_rect = Rect::from_min_size(rect.min, Vec2::new(36.0, rect.height()));
         p.text(
             icon_rect.center(),
@@ -974,11 +1030,12 @@ pub fn nav_item(
                 pos,
                 Align2::LEFT_CENTER,
                 label,
-                FontId::new(16., crate::ui::theme::text_serif()),
+                FontId::new(15., crate::ui::theme::medium()),
                 pal.text,
             );
         }
     }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, active, label));
     if compact {
         resp.on_hover_text(label)
