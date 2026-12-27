@@ -17,3 +17,4 @@ mod settings;
 mod staff_editor;
 mod summary;
 mod timeline;
+mod valley;

@@ -113,7 +113,7 @@ pub(crate) fn banner(ui: &mut egui::Ui, pal: &Palette, s: &Session) {
                 format!(
                     "Viewing \u{2014} {} is editing (since {})",
                     h.user,
-                    h.acquired_at.format("%H:%M")
+                    h.acquired_at.format("%-I:%M %p")
                 ),
             ),
             Mode::Viewing { holder: None } => (Tone::Info, "Editing is available".to_owned()),

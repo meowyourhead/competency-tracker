@@ -12,7 +12,7 @@ mod schedule;
 mod sections_tests;
 use crate::model::Permission;
 use crate::prefs::Theme;
-use egui::{Button, Frame, Margin, RichText, Stroke};
+use egui::{Button, Margin, RichText, Stroke};
 
 use crate::model::Data;
 use crate::ops::{Actor, OpError};
@@ -251,20 +251,19 @@ pub(super) fn card<R>(
     title: &str,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let inner = Frame::new()
-        .fill(pal.card)
-        .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(14)
+    let inner = super::theme::panel_frame(pal, 14)
         .inner_margin(Margin::symmetric(18, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(crate::ui::theme::subheading(title).color(pal.text));
             ui.add_space(6.0);
             add(ui)
-        })
-        .inner;
+        });
+    if pal.valley {
+        super::valley::trim(ui.painter(), inner.response.rect);
+    }
     ui.add_space(12.0);
-    inner
+    inner.inner
 }
 
 /// Runs an audited operation; a toast reports failure (prefixed by `fail`),
@@ -303,6 +302,7 @@ fn appearance(ui: &mut egui::Ui, pal: &Palette, theme: &mut Theme) {
                 (Theme::Glass, "Glass"),
                 (Theme::Gruvbox, "Gruvbox"),
                 (Theme::Catppuccin, "Catppuccin"),
+                (Theme::StardewValley, "Stardew Valley"),
             ] {
                 let variant = if theme.dark() { base.toggle() } else { base };
                 let p = crate::ui::theme::palette(variant);

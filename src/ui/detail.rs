@@ -805,7 +805,7 @@ fn by_line(ui: &mut egui::Ui, pal: &Palette, by: &str, at: Ts) {
     let text = format!(
         "Recorded by {by} on {} at {}",
         fmt_date(at.date_naive()),
-        at.format("%H:%M")
+        at.format("%-I:%M %p")
     );
     ui.label(RichText::new(text).size(12.5).color(pal.muted));
 }

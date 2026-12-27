@@ -261,10 +261,7 @@ fn card<R>(
     side: impl FnOnce(&mut egui::Ui),
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let card = Frame::new()
-        .fill(pal.card)
-        .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(12)
+    let card = super::theme::panel_frame(pal, 12)
         .inner_margin(Margin::symmetric(20, 16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -275,6 +272,9 @@ fn card<R>(
             ui.add_space(8.0);
             add(ui)
         });
+    if pal.valley {
+        super::valley::trim(ui.painter(), card.response.rect);
+    }
     let (label, tip) = match title {
         "By section" => (
             "By section",

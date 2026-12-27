@@ -215,7 +215,7 @@ fn write_copy(
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let path = folder.join(format!("{stem} - {label} {}.json", now.format("%H%M%S")));
+    let path = folder.join(format!("{stem} - {label} {}.json", now.format("%-I.%M %p")));
     use std::io::Write;
     let bytes = serde_json::to_vec_pretty(data).map_err(io::Error::other)?;
     for n in 0u64.. {
@@ -224,7 +224,7 @@ fn write_copy(
         } else {
             folder.join(format!(
                 "{stem} - {label} {}-{n}.json",
-                now.format("%H%M%S")
+                now.format("%-I.%M %p")
             ))
         };
         match fs::File::create_new(&candidate) {
@@ -685,13 +685,13 @@ impl Session {
         let prev_at = std::mem::replace(&mut self.data.saved_at, stamp);
         let prev_by = std::mem::replace(&mut self.data.saved_by, self.me.user.clone());
         // Use the monotonic saved_at stamp even for rapid consecutive saves.
-        let name = format!(
-            "{} - {} - {}.json",
+        let stem = format!(
+            "{} - {} - {}",
             crate::dates::fmt_date(stamp.date_naive()),
-            stamp.format("%H-%M-%S%.3f %z"),
+            stamp.format("%-I.%M %p"),
             snapshot::sanitize_user(&self.me.user)
         );
-        match snapshot::save_snapshot(&self.dir, &self.data, &name) {
+        match snapshot::save_numbered(&self.dir, &self.data, &stem) {
             Ok(path) => {
                 self.base_saved_at = Some(stamp);
                 // Our own file is now the newest: later polls need not parse it.
@@ -1121,7 +1121,7 @@ mod tests {
     fn saved_name(seconds: i64) -> String {
         format!(
             "14 Nov 2026 - {} - jtan.json",
-            at(seconds).format("%H-%M-%S%.3f %z")
+            at(seconds).format("%-I.%M %p")
         )
     }
 
@@ -1316,6 +1316,25 @@ mod tests {
     }
 
     #[test]
+    fn readable_backup_names_distinguish_noon_and_midnight() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (hours, time) in [(-10, "12.00 AM"), (2, "12.00 PM"), (5, "3.00 PM")] {
+            let p = write_copy(
+                tmp.path(),
+                &with_staff("Ann"),
+                "tracker.json",
+                "rescue",
+                at(hours * 3600 + 49),
+            )
+            .unwrap();
+            assert_eq!(
+                p.file_name().unwrap().to_str().unwrap(),
+                format!("tracker - rescue {time}.json")
+            );
+        }
+    }
+
+    #[test]
     fn repeated_saves_keep_both_files() {
         let (_t, dir, clock) = setup();
         let mut s = open(&dir, "jtan", 1, &clock);
@@ -1325,7 +1344,14 @@ mod tests {
         s.mutate(at(1), |d, _| d.settings.due_soon_days = 50)
             .unwrap();
         let second = s.save_now(at(1)).unwrap();
-        assert_ne!(first, second);
+        assert_eq!(
+            first.file_name().unwrap(),
+            "14 Nov 2026 - 10.00 AM - jtan.json"
+        );
+        assert_eq!(
+            second.file_name().unwrap(),
+            "14 Nov 2026 - 10.00 AM - jtan (2).json"
+        );
         assert_eq!(fs::read(first).unwrap(), bytes);
         assert_eq!(
             load_latest(&dir)
@@ -1539,7 +1565,7 @@ mod tests {
         assert_eq!(conflict.parent().unwrap(), dir.conflicts());
         assert_eq!(
             conflict.file_name().unwrap(),
-            "14 Nov 2026 - jtan - conflict 100003.json"
+            "14 Nov 2026 - jtan - conflict 10.00 AM.json"
         );
         let exported: Data = serde_json::from_slice(&fs::read(&conflict).unwrap()).unwrap();
         assert_eq!(exported.settings.due_soon_days, 45);
@@ -1859,7 +1885,9 @@ mod tests {
         let mut s = open(&dir, "jtan", 1, &clock);
         s.replace_data(at(1), with_staff("Ann")).unwrap();
         // Today's snapshot cannot be written (a folder is in its place).
-        let target = dir.snapshots().join(saved_name(2));
+        let target = dir
+            .snapshots()
+            .join("14 Nov 2026 - 10.00 AM - jtan (2).json");
         fs::create_dir(&target).unwrap();
         s.replace_data(at(2), with_staff("Bea"))
             .expect("replaced, so Ok; the save is retried");
@@ -1990,7 +2018,10 @@ mod tests {
         assert!(s.is_editing());
         assert!(dir.lock_path().exists());
         let path = s.abandon(at(2)).expect("rescue file");
-        assert_eq!(path, rescue.join("14 Nov 2026 - jtan - rescue 100002.json"));
+        assert_eq!(
+            path,
+            rescue.join("14 Nov 2026 - jtan - rescue 10.00 AM.json")
+        );
         let rescued: Data = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(rescued.settings.due_soon_days, 45);
         assert!(!dir.lock_path().exists());

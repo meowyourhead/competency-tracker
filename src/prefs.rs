@@ -13,10 +13,12 @@ pub enum Theme {
     Glass,
     #[serde(alias = "iosdark")]
     GlassDark,
-    #[serde(alias = "stardew")]
     Gruvbox,
-    #[serde(alias = "stardewdark")]
     GruvboxDark,
+    #[serde(alias = "stardew")]
+    StardewValley,
+    #[serde(alias = "stardewdark")]
+    StardewValleyDark,
     Catppuccin,
     CatppuccinDark,
 }
@@ -25,11 +27,17 @@ impl Theme {
     pub fn dark(self) -> bool {
         matches!(
             self,
-            Self::Dark | Self::GlassDark | Self::GruvboxDark | Self::CatppuccinDark
+            Self::Dark
+                | Self::GlassDark
+                | Self::GruvboxDark
+                | Self::CatppuccinDark
+                | Self::StardewValleyDark
         )
     }
     pub fn toggle(self) -> Self {
         match self {
+            Self::StardewValley => Self::StardewValleyDark,
+            Self::StardewValleyDark => Self::StardewValley,
             Self::Light => Self::Dark,
             Self::Dark => Self::Light,
             Self::Glass => Self::GlassDark,

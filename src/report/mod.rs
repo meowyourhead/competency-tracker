@@ -259,7 +259,7 @@ impl Cell {
 }
 
 fn fmt_stamp(t: Ts) -> String {
-    t.format("%-d %b %Y %H:%M").to_string()
+    t.format("%-d %b %Y %-I:%M %p").to_string()
 }
 
 fn text(s: impl Into<String>) -> Cell {

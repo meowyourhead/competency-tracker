@@ -9,6 +9,7 @@ use crate::prefs::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
+    pub valley: bool,
     pub bg: Color32,
     pub sidebar: Color32,
     pub card: Color32,
@@ -38,6 +39,7 @@ const fn hex(rgb: u32) -> Color32 {
 pub fn palette(t: Theme) -> Palette {
     let mut p = match t.dark() {
         false => Palette {
+            valley: false,
             bg: hex(0xFAF9F5),
             sidebar: hex(0xF0EEE6),
             card: hex(0xFFFFFF),
@@ -58,6 +60,7 @@ pub fn palette(t: Theme) -> Palette {
             stage_recurring: hex(0xB0731A),
         },
         true => Palette {
+            valley: false,
             bg: hex(0x262624),
             sidebar: hex(0x1F1E1D),
             card: hex(0x30302E),
@@ -80,6 +83,12 @@ pub fn palette(t: Theme) -> Palette {
     };
     let colors = match t {
         Theme::Light | Theme::Dark => return p,
+        Theme::StardewValley => [
+            0xF6CB82, 0xEDB563, 0xFFE3A7, 0x9B5027, 0x482114, 0x774020, 0x9F351E,
+        ],
+        Theme::StardewValleyDark => [
+            0x192342, 0x263451, 0x352938, 0xC88348, 0xFFE5AF, 0xE6BD91, 0xFFAC56,
+        ],
         Theme::Catppuccin => [
             0xEFF1F5, 0xE6E9EF, 0xFFFFFF, 0xCCD0DA, 0x4C4F69, 0x5C5F77, 0x8839EF,
         ],
@@ -105,6 +114,24 @@ pub fn palette(t: Theme) -> Palette {
             p.card = p.card.gamma_multiply(if t.dark() { 0.78 } else { 0.71 });
             p.sidebar = p.sidebar.gamma_multiply(0.63);
             p.border = Color32::from_white_alpha(if t.dark() { 55 } else { 180 });
+        }
+        Theme::StardewValley | Theme::StardewValleyDark => {
+            p.valley = true;
+            if t.dark() {
+                p.green_bg = hex(0x294439);
+                p.green_fg = hex(0xC4F383);
+                p.yellow_bg = hex(0x604028);
+                p.yellow_fg = hex(0xFFE391);
+                p.red_bg = hex(0x59283A);
+                p.red_fg = hex(0xFFB9A8);
+            } else {
+                p.green_bg = hex(0xD6DF85);
+                p.green_fg = hex(0x314C16);
+                p.yellow_bg = hex(0xFFD258);
+                p.yellow_fg = hex(0x673416);
+                p.red_bg = hex(0xFFB38C);
+                p.red_fg = hex(0x7E231D);
+            }
         }
         Theme::CatppuccinDark => {
             p.green_fg = hex(0xA6E3A1);
@@ -209,6 +236,22 @@ pub fn install_theme_fonts(ctx: &egui::Context, theme: Theme) {
     let history = fonts.families[&text_serif()].clone();
     fonts.families.insert(history_font(), history);
     match theme {
+        Theme::StardewValley | Theme::StardewValleyDark => {
+            let pixel = "Jersey10";
+            fonts.font_data.insert(
+                pixel.into(),
+                std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+                    "../../assets/fonts/Jersey10-Regular.ttf"
+                ))),
+            );
+            fonts
+                .families
+                .get_mut(&serif())
+                .unwrap()
+                .insert(0, pixel.into());
+            let sans = fonts.families[&medium()].clone();
+            fonts.families.insert(text_serif(), sans);
+        }
         Theme::Glass | Theme::GlassDark | Theme::Catppuccin | Theme::CatppuccinDark => {
             let sans = fonts.families[&medium()].clone();
             fonts.families.insert(serif(), sans.clone());
@@ -292,10 +335,11 @@ pub fn apply(ctx: &egui::Context, t: Theme) {
     };
     let radius = CornerRadius::same(match t {
         Theme::Glass | Theme::GlassDark => 15,
+        Theme::StardewValley | Theme::StardewValleyDark => 2,
         Theme::Gruvbox | Theme::GruvboxDark => 4,
         _ => 10,
     });
-    let border = Stroke::new(1.0, pal.border);
+    let border = Stroke::new(if pal.valley { 2. } else { 1. }, pal.border);
     let shadow_alpha = if t.dark() { 82 } else { 19 };
 
     v.panel_fill = pal.bg;
@@ -375,10 +419,19 @@ pub fn apply(ctx: &egui::Context, t: Theme) {
         &mut w.active,
         &mut w.open,
     ] {
+        if pal.valley {
+            wv.bg_stroke.width = 2.;
+            wv.bg_stroke.color = pal.border;
+        }
         wv.corner_radius = radius;
         wv.expansion = 0.0;
     }
 
+    if pal.valley {
+        w.hovered.weak_bg_fill = pal.sidebar;
+        w.hovered.bg_stroke.color = pal.accent;
+        w.active.weak_bg_fill = pal.border.gamma_multiply(0.42);
+    }
     ctx.style_mut_of(egui_theme, |s| {
         s.visuals = v;
         for key in [egui::TextStyle::Button, egui::TextStyle::Body] {
@@ -493,4 +546,23 @@ pub fn glass_backdrop(ui: &egui::Ui, dark: bool) {
         egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
         Color32::WHITE,
     );
+}
+
+pub fn panel_frame(pal: &Palette, radius: u8) -> egui::Frame {
+    let frame = egui::Frame::new().fill(pal.card);
+    if pal.valley {
+        frame
+            .corner_radius(3)
+            .stroke(Stroke::new(3., pal.border))
+            .shadow(Shadow {
+                offset: [0, 3],
+                blur: 0,
+                spread: 0,
+                color: hex(0x582820),
+            })
+    } else {
+        frame
+            .corner_radius(radius)
+            .stroke(Stroke::new(1., pal.border))
+    }
 }

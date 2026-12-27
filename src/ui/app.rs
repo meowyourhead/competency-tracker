@@ -1188,6 +1188,9 @@ impl TrackerApp {
                 self.page = page;
             }
         }
+        if pal.valley {
+            super::valley::landscape(ui, self.prefs.theme.dark());
+        }
         ui.add_space((ui.available_height() - 34.).max(0.));
         let edge = ui.cursor().top() - 5.;
         ui.painter().hline(

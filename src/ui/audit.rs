@@ -35,7 +35,7 @@ fn event_text(text: impl Into<String>) -> RichText {
 }
 
 /// Width of the "timestamp · user" column.
-const WHEN_W: f32 = 190.0;
+const WHEN_W: f32 = 214.0;
 /// How far back the list reaches unless the dates are changed.
 const DEFAULT_MONTHS: u32 = 6;
 
@@ -352,7 +352,7 @@ fn point_bar(ui: &mut egui::Ui, cx: &Ctx, p: Point) -> Option<bool> {
             ui.label(
                 RichText::new(format!(
                     "Go back to just before {}?",
-                    oldest.at.format("%-d %b %Y %H:%M")
+                    oldest.at.format("%-d %b %Y %-I:%M %p")
                 ))
                 .size(16.0)
                 .family(medium())
@@ -377,7 +377,7 @@ fn point_bar(ui: &mut egui::Ui, cx: &Ctx, p: Point) -> Option<bool> {
                     ui.label(
                         RichText::new(format!(
                             "{} \u{b7} {}",
-                            u.at.format("%-d %b %Y %H:%M"),
+                            u.at.format("%-d %b %Y %-I:%M %p"),
                             u.by
                         ))
                         .size(12.0)
@@ -500,7 +500,7 @@ fn undo_revert_bar(ui: &mut egui::Ui, cx: &Ctx, confirm: &mut Option<u64>) -> bo
                 ui.label(
                     RichText::new(format!(
                         "{} \u{b7} {}",
-                        r.at.format("%-d %b %Y %H:%M"),
+                        r.at.format("%-d %b %Y %-I:%M %p"),
                         r.by
                     ))
                     .size(12.0)
@@ -597,7 +597,7 @@ fn revert_bar(ui: &mut egui::Ui, cx: &Ctx, confirm: &mut Option<u64>) -> bool {
                 ui.label(
                     RichText::new(format!(
                         "{} \u{b7} {}",
-                        u.at.format("%-d %b %Y %H:%M"),
+                        u.at.format("%-d %b %Y %-I:%M %p"),
                         u.by
                     ))
                     .size(12.0)
@@ -728,7 +728,7 @@ fn row(ui: &mut egui::Ui, rc: &RowCx, index: usize, e: &AuditEntry) -> Option<(u
                     .clicked();
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let when = e.at.format("%-d %b %Y %H:%M");
+                let when = e.at.format("%-d %b %Y %-I:%M %p");
                 ui.allocate_ui_with_layout(
                     Vec2::new(WHEN_W, ROW_H),
                     Layout::left_to_right(Align::Center),

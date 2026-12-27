@@ -130,7 +130,7 @@ pub fn export_history(data: &Data, path: &Path) -> Result<(), XlsxError> {
                 text(r.comment.clone()),
                 text(if r.unconfirmed { "Yes" } else { "" }),
                 text(r.by.clone()),
-                text(r.at.format("%-d %b %Y %H:%M").to_string()),
+                text(r.at.format("%-d %b %Y %-I:%M %p").to_string()),
             ]
         })
         .collect();
@@ -368,6 +368,6 @@ mod tests {
             (rows[3][0].as_str(), rows[3][2].as_str()),
             ("Haematology", "Zed")
         );
-        assert_eq!(rows[1][8], "14 Nov 2026 09:05");
+        assert_eq!(rows[1][8], "14 Nov 2026 9:05 AM");
     }
 }

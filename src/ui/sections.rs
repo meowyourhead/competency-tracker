@@ -4,7 +4,7 @@
 //! - **Next due**: each cell shows the date with its stage on hover.
 //! - **Completed**: like the master tracking workbook, each person gets one
 //!   line per stage (Initial, Semi-annual, and every Annual they have done)
-//!   with dated pending stages repeated on the Next due line.
+//!   with upcoming dates highlighted on their stage lines.
 //!
 //! People are listed in the section's default order (the workbook's) unless
 //! another sort is picked.
@@ -147,8 +147,7 @@ struct Done {
 
 /// One line of a person's block in the Completed view.
 struct Line {
-    /// `None` is the "Next due" line.
-    stage: Option<u32>,
+    stage: u32,
     /// Which of the completions recorded for that stage (normally the only one).
     nth: usize,
     label: String,
@@ -701,8 +700,7 @@ fn visible(
     (cols, rows, sort_col)
 }
 
-/// The lines the Completed view shows for one person: every stage, a line for
-/// every further annual they have done in any of `cols`, then "Next due".
+/// One line per stage, with extra lines for repeated completions and upcoming dates.
 fn stage_lines(grid: &Grid, cols: &[usize], row: &Row) -> Vec<Line> {
     let mut lines = Vec::new();
     if cols.is_empty() {
@@ -729,7 +727,7 @@ fn stage_lines(grid: &Grid, cols: &[usize], row: &Row) -> Vec<Line> {
     for (stage, n) in need {
         for nth in 0..n {
             lines.push(Line {
-                stage: Some(stage),
+                stage,
                 nth,
                 label: if nth == 0 {
                     stage_label(rule, stage)
@@ -739,15 +737,8 @@ fn stage_lines(grid: &Grid, cols: &[usize], row: &Row) -> Vec<Line> {
             });
         }
     }
-    lines.push(Line {
-        stage: None,
-        nth: 0,
-        label: NEXT_DUE.to_owned(),
-    });
     lines
 }
-
-const NEXT_DUE: &str = "Next due";
 
 /// How far along a schedule a recorded stage's name is looked for.
 const MAX_STAGES: u32 = 60;
@@ -1329,27 +1320,33 @@ fn draw_grid(
         .collect();
     let head_h = test_h + band;
 
-    // Size the frame to the content (1 px border each side), capped by the
+    // Size the frame to the content including both borders, capped by the
     // space left on the page.
+    let borders = if pal.valley { 8. } else { 2. };
     let avail = ui.available_rect_before_wrap();
     let mut content = Vec2::new(cols.len() as f32 * COL_W, lay.height());
-    if lay.frozen_w + content.x + 2.0 > avail.width() {
+    if lay.frozen_w + content.x + borders > avail.width() {
         content.y += BAR_ROOM;
     }
-    let width = (lay.frozen_w + content.x + 2.0).min(avail.width());
+    let width = (lay.frozen_w + content.x + borders).min(avail.width());
     let two_rows = lay.tops[rows.len().min(2)];
-    let least = (head_h + two_rows + 2.0).min(avail.height());
-    let height = (head_h + content.y + 2.0).min(avail.height()).max(least);
+    let least = (head_h + two_rows + borders).min(avail.height());
+    let height = (head_h + content.y + borders)
+        .min(avail.height())
+        .max(least);
     let outer = Rect::from_min_size(avail.min, Vec2::new(width, height));
     ui.allocate_rect(outer, Sense::hover());
     ui.painter().rect(
         outer,
-        CornerRadius::same(10),
+        CornerRadius::same(if pal.valley { 2 } else { 10 }),
         pal.card,
         Stroke::new(1.0, pal.border),
         StrokeKind::Inside,
     );
-    let inner = outer.shrink(1.0);
+    if pal.valley {
+        super::valley::trim(ui.painter(), outer);
+    }
+    let inner = outer.shrink(borders * 0.5);
     let header = Rect::from_min_max(
         inner.min + Vec2::new(lay.frozen_w, 0.0),
         egui::pos2(inner.right(), inner.top() + head_h),
@@ -1759,9 +1756,8 @@ fn cell(
         } => {
             let lines = lines.unwrap_or_default();
             let line_y = |k: usize| rect.top() + BLOCK_PAD + (k as f32 + 0.5) * LINE_H;
-            let due_line = lines.len().saturating_sub(1);
             for (k, l) in lines.iter().enumerate() {
-                let Some(stage) = l.stage else { continue };
+                let stage = l.stage;
                 let at = egui::pos2(cx, line_y(k));
                 let this = done.iter().filter(|d| d.stage == stage).nth(l.nth);
                 if let Some(d) = this {
@@ -1784,21 +1780,9 @@ fn cell(
                     pill(&p, pal, cx, at.y, LINE_H - 2., max_w, info, *status);
                 }
             }
-            // The next due date in a status pill, as in the Next due view,
-            // a little shorter to sit inside its stage line.
-            pill(
-                &p,
-                pal,
-                cx,
-                line_y(due_line),
-                LINE_H - 2.0,
-                max_w,
-                info,
-                *status,
-            );
             let mut text = Vec::new();
             for l in lines.iter().filter(|l| l.nth == 0) {
-                let Some(stage) = l.stage else { continue };
+                let stage = l.stage;
                 for d in done.iter().filter(|d| d.stage == stage) {
                     let mark = if d.unconfirmed { " (unconfirmed)" } else { "" };
                     text.push(format!("{}: {}{mark}", l.label, fmt_date(d.on)));
@@ -1916,7 +1900,7 @@ mod tests {
     }
 
     #[test]
-    fn combur10_imported_date_is_pending_on_semi_annual_and_next_due_lines() {
+    fn combur10_imported_date_is_pending_on_semi_annual_without_a_summary_row() {
         use crate::model::{DueOverride, OverrideSource};
         let now = now_ts();
         let initial = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
@@ -1990,7 +1974,7 @@ mod tests {
         assert_eq!(done.len(), 1);
         let lines = stage_lines(&grid, &[0], row);
         assert_eq!(lines[1].label, "Semi-annual");
-        assert_eq!(lines.last().unwrap().label, NEXT_DUE);
+        assert!(lines.iter().all(|line| line.label != "Next due"));
         data.skipped[0].by = "user".into();
         assert_eq!(
             next_due(

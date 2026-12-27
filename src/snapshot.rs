@@ -113,6 +113,27 @@ pub fn snapshot_file_name(date: NaiveDate, user: &str) -> String {
     format!("{} - {}.json", fmt_date(date), sanitize_user(user))
 }
 
+/// The session owns the edit lock. Number same-minute saves without changing
+/// the precise timestamp used to decide which snapshot is newest.
+pub(crate) fn save_numbered(dir: &DataDir, data: &Data, stem: &str) -> io::Result<PathBuf> {
+    for n in 1u64.. {
+        let name = if n == 1 {
+            format!("{stem}.json")
+        } else {
+            format!("{stem} ({n}).json")
+        };
+        let target = dir.snapshots().join(&name);
+        if target.is_file() || dir.archive().join(&name).try_exists()? {
+            continue;
+        }
+        if target.try_exists()? {
+            return Err(io::Error::other("Snapshot path is occupied"));
+        }
+        return save_snapshot(dir, data, &name);
+    }
+    unreachable!()
+}
+
 /// Writes `<name>.tmp` in the same folder, syncs it, then renames over the target.
 pub fn save_snapshot(dir: &DataDir, data: &Data, file_name: &str) -> io::Result<PathBuf> {
     let folder = dir.snapshots();

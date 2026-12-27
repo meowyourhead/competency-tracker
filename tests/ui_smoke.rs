@@ -678,7 +678,7 @@ fn detail_shows_four_then_more() {
     assert!(h.query_by_label("Show 2 older entries").is_none());
 }
 
-/// Every annual has its own line: six completions and the next due date.
+/// Every annual has its own line: six completions and one pending annual.
 #[test]
 fn completed_view_gives_every_annual_its_line() {
     let dir = tempfile::tempdir().unwrap();
@@ -2480,6 +2480,7 @@ fn appearance_preserves_style_when_switching_modes() {
     for (name, theme) in [
         ("Glass", Theme::Glass),
         ("Gruvbox", Theme::Gruvbox),
+        ("Stardew Valley", Theme::StardewValley),
         ("Catppuccin", Theme::Catppuccin),
         ("Claude", Theme::Light),
     ] {
@@ -2683,7 +2684,7 @@ fn default_schedule_can_be_renamed_without_changing_its_id() {
 
 #[test]
 fn delay_hint_clears_field_edges_in_all_themes() {
-    for theme in ["Claude", "Glass", "Gruvbox", "Catppuccin"] {
+    for theme in ["Claude", "Glass", "Gruvbox", "Catppuccin", "Stardew Valley"] {
         let dir = tempfile::tempdir().unwrap();
         let mut h = seeded(&dir, 365);
         go_settings_tab(&mut h, "Appearance");
@@ -2728,11 +2729,21 @@ fn delay_hint_clears_field_edges_in_all_themes() {
 }
 
 #[test]
-fn completed_grid_repeats_only_the_date_in_pending_cells() {
+fn completed_grid_shows_upcoming_date_once_on_its_stage() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = seeded(&dir, 365);
     button(&h, "Sections").click();
     h.run();
+    let due_cell = h.get_by_label("Agnes \u{b7} Cobas").rect();
+    let due = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|item| match &item.shape {
+            egui::Shape::Text(t) if due_cell.contains(t.pos) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .unwrap();
     button(&h, "Completed").click();
     h.run();
     let cell = h.get_by_label("Agnes \u{b7} Cobas").rect();
@@ -2745,8 +2756,8 @@ fn completed_grid_repeats_only_the_date_in_pending_cells() {
             _ => None,
         })
         .collect();
-    assert_eq!(labels.len(), 3, "{labels:?}");
-    assert_eq!(labels[1], labels[2]);
+    assert_eq!(labels.len(), 2, "{labels:?}");
+    assert_eq!(labels[1], due);
     for label in labels {
         chrono::NaiveDate::parse_from_str(label, "%d %b %Y").unwrap();
     }

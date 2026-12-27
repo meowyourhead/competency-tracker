@@ -1005,7 +1005,9 @@ pub fn nav_item(
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        if active {
+        if pal.valley {
+            super::valley::plank(p, rect, pal, active, resp.hovered());
+        } else if active {
             p.rect_filled(rect, CornerRadius::same(8), pal.accent.gamma_multiply(0.14));
             p.rect_filled(
                 Rect::from_center_size(rect.left_center() + egui::vec2(2., 0.), Vec2::new(3., 16.)),
@@ -1030,7 +1032,11 @@ pub fn nav_item(
                 pos,
                 Align2::LEFT_CENTER,
                 label,
-                FontId::new(15., crate::ui::theme::medium()),
+                if pal.valley {
+                    FontId::new(20., serif())
+                } else {
+                    FontId::new(15., crate::ui::theme::medium())
+                },
                 pal.text,
             );
         }
