@@ -234,6 +234,16 @@ fn plan(data: &Data, index: usize) -> Result<(Data, String)> {
     )*}; }
     lists!(merge);
     merge!(settings, default_rule_id, user_permissions, admin_accounts);
+    if before.admin_accounts != after.admin_accounts {
+        let mut seen = BTreeSet::new();
+        if result
+            .admin_accounts
+            .iter()
+            .any(|name| !seen.insert(name.to_ascii_lowercase()))
+        {
+            return Err(CONFLICT.into());
+        }
+    }
     check_links(&before, &after, data, &result)?;
     for log in &mut result.audit[entry.from..entry.to] {
         log.reverted = true;

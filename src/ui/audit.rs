@@ -40,7 +40,8 @@ const WHEN_W: f32 = 214.0;
 const DEFAULT_MONTHS: u32 = 6;
 
 /// (chip label, action prefix) for the action-type filter.
-const ACTIONS: [(&str, &str); 13] = [
+const ACTIONS: [(&str, &str); 14] = [
+    ("Admin access", "admin."),
     ("Record", "record."),
     ("Delay", "delay."),
     ("Skip", "stage."),

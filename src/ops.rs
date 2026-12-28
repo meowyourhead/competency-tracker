@@ -899,6 +899,20 @@ pub(crate) fn set_permissions(d: &mut Data, a: &Actor, permissions: Permissions)
     );
 }
 
+pub(crate) fn edit_admin(d: &mut Data, a: &Actor, index: usize, account: String) {
+    let old = std::mem::replace(&mut d.admin_accounts[index], account);
+    log(
+        d,
+        a,
+        "admin.edit",
+        format!(
+            "Changed automatic admin access from {old} to {}",
+            d.admin_accounts[index]
+        ),
+        &[],
+    );
+}
+
 pub(crate) fn remember_admin(d: &mut Data, a: &Actor, account: String, remember: bool) {
     let (action, detail) = if remember {
         d.admin_accounts.push(account.clone());

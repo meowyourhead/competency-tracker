@@ -7,6 +7,7 @@ use egui::{pos2, vec2, Align2, Button, FontId, Rect, Sense, Stroke, StrokeKind, 
 #[derive(Default)]
 pub(super) struct AdminTab {
     password: String,
+    editor: Option<AccountEditor>,
     draft: Option<(Permissions, Permissions)>,
 }
 
@@ -109,6 +110,11 @@ pub(super) fn show(ui: &mut egui::Ui, cx: &mut Ctx, st: &mut AdminTab) {
         });
     });
     let admin = cx.session.is_admin();
+    if admin {
+        accounts(ui, cx, &mut st.editor);
+    } else {
+        st.editor = None;
+    }
     let saved = &cx.session.data().user_permissions;
     if !admin || st.draft.as_ref().is_none_or(|(base, _)| base != saved) {
         st.draft = Some((saved.clone(), saved.clone()));
@@ -352,4 +358,159 @@ fn matrix(ui: &mut Ui, pal: &Palette, draft: &mut Permissions, admin: bool) {
         ui.painter()
             .rect_stroke(table, 8, stroke, StrokeKind::Inside);
     });
+}
+
+#[derive(Default)]
+struct AccountEditor {
+    original: Option<String>,
+    domain: String,
+    username: String,
+    error: Option<&'static str>,
+    removing: bool,
+}
+
+fn accounts(ui: &mut Ui, cx: &mut Ctx, editor: &mut Option<AccountEditor>) {
+    let top = ui.cursor().top();
+    card(ui, cx.pal, "Admin accounts", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Add admin").clicked() {
+                *editor = Some(AccountEditor::default());
+            }
+            ui.weak("These Windows accounts unlock admin mode when editing.");
+        });
+        let accounts = &cx.session.data().admin_accounts;
+        if accounts.is_empty() {
+            ui.weak("No accounts saved yet.");
+        }
+        for account in accounts {
+            ui.separator();
+            ui.push_id(account, |ui| {
+                // Center the controls within one row, not the remaining scroll area.
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), ui.spacing().interact_size.y),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if ui.button("Edit account").on_hover_text(account).clicked() {
+                            let (domain, user) = account.split_once('\\').unwrap_or(("", account));
+                            *editor = Some(AccountEditor {
+                                original: Some(account.clone()),
+                                domain: domain.into(),
+                                username: user.into(),
+                                ..Default::default()
+                            });
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(account.as_str()).truncate())
+                                .on_hover_text(account);
+                        });
+                    },
+                );
+            });
+        }
+    });
+    super::super::guide::strip(ui,top,"Admin accounts","Add a Windows domain and username for automatic access. Choose Edit account to change or remove access.");
+    let Some(form) = editor.as_mut() else { return };
+    let modal = egui::Modal::new(egui::Id::new("admin_account_editor"))
+        .show(ui.ctx(), |ui| account_form(ui, cx, form));
+    if modal.inner || modal.should_close() {
+        *editor = None;
+    }
+}
+
+fn account_form(ui: &mut Ui, cx: &mut Ctx, form: &mut AccountEditor) -> bool {
+    let mut close = false;
+    ui.set_width(410f32.min(ui.ctx().content_rect().width() - 52.));
+    if let Some(old) = form.original.as_deref().filter(|_| form.removing) {
+        ui.heading("Remove automatic admin access?");
+        ui.strong(old);
+        ui.label("This removes automatic access on the next edit session. The current session stays unlocked.");
+        ui.horizontal(|ui| {
+            if ui.button("Cancel").clicked() {
+                form.removing = false;
+            }
+            if ui
+                .add(
+                    Button::new(egui::RichText::new("Remove access").color(cx.pal.red_fg))
+                        .fill(cx.pal.red_bg),
+                )
+                .clicked()
+            {
+                if cx.session.remove_admin_account(cx.now, old) {
+                    cx.toasts.push(Toast::new("Automatic admin access removed"));
+                    close = true;
+                } else {
+                    form.error = Some("This account is no longer available.");
+                }
+            }
+        });
+    } else {
+        ui.heading(if form.original.is_some() {
+            "Edit admin account"
+        } else {
+            "Add admin account"
+        });
+        ui.label("Use the Windows sign-in name. For a local account, enter the computer name as the domain.");
+        for (label, value, hint) in [
+            ("Domain", &mut form.domain, "LAB"),
+            ("Username", &mut form.username, "jsmith"),
+        ] {
+            let name = ui.label(label);
+            let field = ui.add(
+                TextEdit::singleline(value)
+                    .margin(crate::ui::widgets::FIELD_MARGIN)
+                    .hint_text(hint)
+                    .desired_width(f32::INFINITY),
+            );
+            let field = field.labelled_by(name.id);
+            if field.changed() {
+                form.error = None;
+            }
+        }
+        let old = form.original.as_deref();
+        if let Some(account) = old {
+            ui.weak(format!(
+                "Replacing {account}. Changes apply next time editing starts."
+            ));
+        }
+        if !form.domain.trim().is_empty() && !form.username.trim().is_empty() {
+            ui.strong(format!("{}\\{}", form.domain.trim(), form.username.trim()));
+        }
+        ui.horizontal_wrapped(|ui| {
+            let save = if old.is_some() {
+                "Save account"
+            } else {
+                "Grant admin access"
+            };
+            if ui
+                .add(Button::new(egui::RichText::new(save).color(cx.pal.bg)).fill(cx.pal.text))
+                .clicked()
+            {
+                match cx
+                    .session
+                    .save_admin_account(cx.now, old, &form.domain, &form.username)
+                {
+                    Ok(()) => {
+                        cx.toasts.push(Toast::new("Admin account saved"));
+                        close = true;
+                    }
+                    Err(message) => form.error = Some(message),
+                }
+            }
+            if ui.button("Cancel").clicked() {
+                close = true;
+            }
+            if old.is_some()
+                && ui
+                    .button(egui::RichText::new("Remove admin").color(cx.pal.red_fg))
+                    .clicked()
+            {
+                form.removing = true;
+                form.error = None;
+            }
+        });
+    }
+    if let Some(message) = form.error {
+        ui.colored_label(cx.pal.red_fg, message);
+    }
+    close
 }

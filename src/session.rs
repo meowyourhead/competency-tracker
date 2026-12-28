@@ -412,6 +412,67 @@ impl Session {
         .is_some()
     }
 
+    /// Manage tracker access only. Windows supplies the signed-in identity.
+    pub fn save_admin_account(
+        &mut self,
+        now: Ts,
+        original: Option<&str>,
+        domain: &str,
+        username: &str,
+    ) -> Result<(), &'static str> {
+        if !self.is_admin() {
+            return Err("Unlock admin mode first.");
+        }
+        let (domain, username) = (domain.trim(), username.trim());
+        if domain.is_empty() || username.is_empty() {
+            return Err("Enter both a domain or computer name and a username.");
+        }
+        for part in [domain, username] {
+            if part.ends_with('.')
+                || part
+                    .chars()
+                    .any(|c| c.is_control() || "\\/:*?\"<>|".contains(c))
+            {
+                return Err("Use separate, valid Windows names without slashes or wildcards.");
+            }
+        }
+        let account = format!("{domain}\\{username}");
+        let entries = &self.data.admin_accounts;
+        let index = original
+            .map(|old| {
+                entries
+                    .iter()
+                    .position(|v| v == old)
+                    .ok_or("This account has changed. Reopen the editor.")
+            })
+            .transpose()?;
+        if entries
+            .iter()
+            .enumerate()
+            .any(|(i, v)| Some(i) != index && v.eq_ignore_ascii_case(&account))
+        {
+            return Err("This account already has automatic admin access.");
+        }
+        if original == Some(account.as_str()) {
+            return Ok(());
+        }
+        self.mutate(now, |d, a| match index {
+            Some(i) => crate::ops::edit_admin(d, a, i, account),
+            None => crate::ops::remember_admin(d, a, account, true),
+        })
+        .ok_or("Editing has ended.")
+    }
+
+    pub fn remove_admin_account(&mut self, now: Ts, account: &str) -> bool {
+        if !self.is_admin() || !self.data.admin_accounts.iter().any(|item| item == account) {
+            return false;
+        }
+        self.mutate(now, |d, a| {
+            crate::ops::remember_admin(d, a, account.into(), false)
+        })
+        .is_some()
+    }
+
     pub fn unlock_admin(&mut self, password: &str) -> bool {
         self.admin = self.is_editing() && crate::identity::admin_password_matches(password);
         self.admin
@@ -1187,6 +1248,52 @@ mod tests {
         s.stop_editing(at(10)).unwrap();
         s.start_editing(at(11), clock.at(11)).unwrap();
         assert!(!s.is_admin());
+    }
+
+    #[test]
+    fn manual_admin_accounts_validate_edit_and_reopen() {
+        let (_tmp, dir, clock) = setup();
+        let mut s = open(&dir, "tester", 1, &clock);
+        let orig = s.data.clone();
+        assert!(s.save_admin_account(at(1), None, "LAB", "Jo").is_err());
+        assert!(!s.remove_admin_account(at(1), "LAB\\Jo"));
+        s.admin = true;
+        for (domain, name) in [("", "Jo"), ("Lab", "  "), ("LAB\\JO", "Bob"), ("Lab", "*")] {
+            assert!(s.save_admin_account(at(1), None, domain, name).is_err());
+        }
+        assert_eq!(s.data, orig);
+        s.save_admin_account(at(1), None, " LAB ", " Jo ").unwrap();
+        s.save_admin_account(at(2), None, "West", "Jo").unwrap();
+        let keep = s.data.clone();
+        assert!(s.save_admin_account(at(3), None, "lab", "JO").is_err());
+        assert!(s
+            .save_admin_account(at(3), Some("LAB\\Jo"), "west", "jo")
+            .is_err());
+        assert!(s
+            .save_admin_account(at(3), Some("gone"), "NEW", "Test")
+            .is_err());
+        assert_eq!(s.data, keep);
+        s.save_admin_account(at(4), Some("LAB\\Jo"), "North", "Ana")
+            .unwrap();
+        assert_eq!(s.data.admin_accounts, ["North\\Ana", "West\\Jo"]);
+        assert_eq!(s.data.audit.last().unwrap().action, "admin.edit");
+        s.revert_latest(at(5)).unwrap();
+        assert_eq!(s.data.admin_accounts, keep.admin_accounts);
+        s.undo_revert(at(6)).unwrap();
+        s.stop_editing(at(7)).unwrap();
+        drop(s);
+        let mut s = open(&dir, "tester", 2, &clock);
+        s.stop_editing(at(8)).unwrap();
+        s.account = Some("LAB\\Jo".into());
+        s.start_editing(at(9), clock.at(9)).unwrap();
+        assert!(!s.is_admin());
+        assert!(!s.remove_admin_account(at(9), "North\\Ana"));
+        s.stop_editing(at(10)).unwrap();
+        s.account = Some("NORTH\\ana".into());
+        s.start_editing(at(11), clock.at(11)).unwrap();
+        assert!(s.is_admin());
+        assert!(s.remove_admin_account(at(12), "North\\Ana"));
+        assert_eq!(s.data.admin_accounts, ["West\\Jo"]);
     }
 
     #[test]

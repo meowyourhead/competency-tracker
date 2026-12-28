@@ -2951,3 +2951,78 @@ fn settings_active_fill_moves_with_selection_in_both_modes() {
         }
     }
 }
+
+#[test]
+fn admin_account_rows_stay_compact_on_tall_windows() {
+    for count in [1, 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(&dir, 1);
+        s.mutate(now_ts(), |d, _| {
+            d.admin_accounts = (0..count).map(|i| format!("LAB\\user{i}")).collect();
+        })
+        .unwrap();
+        let mut h = harness(admin_app(s));
+        h.set_size(egui::vec2(1280., 1400.));
+        go_settings_tab(&mut h, "Appearance");
+        button(&h, "Stardew Valley").click();
+        h.run();
+        button(&h, "Admins").click();
+        h.run();
+        let mut prev = button(&h, "Add admin").rect().center().y;
+        let edits: Vec<_> = h
+            .query_all_by_label("Edit account")
+            .map(|n| n.rect())
+            .collect();
+        assert_eq!(edits.len(), count);
+        for (i, edit) in edits.iter().enumerate() {
+            let name = h.get_by_label(&format!("LAB\\user{i}")).rect();
+            let gap = edit.center().y - prev;
+            assert!((30.0..80.0).contains(&gap), "Account row spacing: {gap}");
+            assert!((name.center().y - edit.center().y).abs() < 2.);
+            prev = edit.center().y;
+        }
+        assert!(h.get_by_label("Permissions").rect().top() - prev < 90.);
+    }
+}
+
+#[test]
+fn manual_admin_editor_adds_edits_removes_and_locks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = seeded(&dir, 365);
+    go_settings_tab(&mut h, "Admins");
+    button(&h, "Add admin").click();
+    h.run();
+    for (field, value) in [("Domain", "LAB"), ("Username", "Jo")] {
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, field)
+            .click();
+        h.run();
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, field)
+            .type_text(value);
+        h.run();
+    }
+    button(&h, "Grant admin access").click();
+    h.run();
+    assert_eq!(h.state().session().data().admin_accounts, ["LAB\\Jo"]);
+    button(&h, "Edit account").click();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Username")
+        .click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("Ann".into()));
+    h.run();
+    button(&h, "Save account").click();
+    h.run();
+    assert_eq!(h.state().session().data().admin_accounts, ["LAB\\Ann"]);
+    for label in [
+        "Edit account",
+        "Remove admin",
+        "Remove access",
+        "Lock admin mode",
+    ] {
+        button(&h, label).click();
+        h.run();
+    }
+    assert!(h.state().session().data().admin_accounts.is_empty());
+    assert!(!has_button(&h, "Add admin"));
+}
